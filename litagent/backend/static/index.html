@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>litagent — 自主文獻研究工作台</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-mark" aria-hidden="true">L</div>
+      <div>
+        <div class="brand-row">
+          <h1 class="brand-title">litagent</h1>
+          <span id="version-badge" class="badge badge-muted">v0.1.0</span>
+          <span id="total-badge" class="badge badge-accent">0 篇</span>
+        </div>
+        <p id="topic-label" class="topic-subtitle">載入文獻庫中…</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-open-search" class="btn btn-primary" type="button">+ 學術搜尋</button>
+      <button id="btn-toggle-synthesis" class="btn btn-secondary" type="button">跨篇綜述</button>
+      <button id="btn-export" class="btn btn-secondary" type="button">匯出索引</button>
+      <button id="btn-auth" class="btn btn-ghost" type="button" title="設定 API Bearer Token">Token</button>
+      <button id="btn-theme" class="btn btn-ghost" type="button" title="切換深淺主題">深色</button>
+    </div>
+  </header>
+
+  <main id="workbench" class="workbench">
+    <aside class="sidebar" aria-label="文獻清單">
+      <div class="sidebar-controls">
+        <div class="search-row">
+          <input id="filter-q" type="search" placeholder="篩選標題或摘要關鍵字…" autocomplete="off" />
+          <select id="filter-order" aria-label="排序方式">
+            <option value="score">相關度</option>
+            <option value="citations">引用數</option>
+            <option value="year">年份</option>
+            <option value="updated">最新更新</option>
+          </select>
+        </div>
+        <div id="status-chips" class="chip-bar" role="tablist" aria-label="依狀態篩選"></div>
+      </div>
+
+      <div id="paper-list" class="paper-list" role="listbox" aria-label="論文清單"></div>
+    </aside>
+
+    <section class="workspace" aria-label="文獻工作區">
+      <div id="empty-state" class="empty-state">
+        <h2>選擇左側文獻開始閱讀與管理</h2>
+        <p>或點擊右上角「+ 學術搜尋」跨 OpenAlex、Semantic Scholar、arXiv 搜尋新文獻。</p>
+      </div>
+
+      <div id="paper-workspace" class="paper-workspace hidden">
+        <div class="paper-header">
+          <div class="paper-header-meta">
+            <span id="detail-status-pill" class="status-pill"></span>
+            <span id="detail-id" class="mono-id"></span>
+            <span id="detail-year-venue" class="meta-text"></span>
+            <span id="detail-cites" class="meta-text"></span>
+          </div>
+          <h2 id="detail-title" class="detail-title"></h2>
+          <p id="detail-authors" class="detail-authors"></p>
+          <div id="detail-links" class="detail-links"></div>
+        </div>
+
+        <nav class="tab-bar" role="tablist" aria-label="論文檢視分頁">
+          <button class="tab-btn active" data-tab="overview" type="button">總覽與管線</button>
+          <button class="tab-btn" data-tab="note" type="button">結構化筆記</button>
+          <button class="tab-btn" data-tab="parsed" type="button">解析全文</button>
+          <button class="tab-btn" data-tab="packet" type="button">Agent 閱讀包</button>
+        </nav>
+
+        <div class="tab-panels">
+          <!-- Overview Tab -->
+          <div id="tab-overview" class="tab-panel active">
+            <div class="card">
+              <div class="card-head">
+                <h3>摘要 (Abstract)</h3>
+                <div id="detail-flags" class="flag-group"></div>
+              </div>
+              <p id="detail-abstract" class="prose-block"></p>
+            </div>
+
+            <div class="grid-two">
+              <div class="card">
+                <h3>人工篩選狀態</h3>
+                <form id="status-form" class="stack-form">
+                  <div class="form-row">
+                    <label>狀態
+                      <select id="status-select">
+                        <option value="candidate">candidate（候選）</option>
+                        <option value="shortlisted">shortlisted（入選）</option>
+                        <option value="fetched">fetched（已下載）</option>
+                        <option value="parsed">parsed（已解析）</option>
+                        <option value="read">read（已精讀）</option>
+                        <option value="rejected">rejected（排除）</option>
+                      </select>
+                    </label>
+                    <label>相關分
+                      <input id="status-score" type="number" step="0.1" placeholder="選填" />
+                    </label>
+                  </div>
+                  <label>篩選理由
+                    <input id="status-reason" type="text" placeholder="例如：核心評測基準 / 離題排除" />
+                  </label>
+                  <div class="btn-row">
+                    <button class="btn btn-primary" type="submit">更新狀態</button>
+                    <button id="btn-quick-shortlist" class="btn btn-secondary" type="button">一鍵入選</button>
+                    <button id="btn-quick-reject" class="btn btn-danger-ghost" type="button">標記排除</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="card">
+                <h3>文獻管線操作</h3>
+                <div class="pipeline-actions">
+                  <div class="action-line">
+                    <div>
+                      <strong>1. 取得開放全文 (OA PDF)</strong>
+                      <p class="hint">自動下載並驗證 PDF 檔頭（含安全 URL 檢查）</p>
+                    </div>
+                    <button id="btn-fetch" class="btn btn-secondary" type="button">下載 PDF</button>
+                  </div>
+
+                  <div class="action-line">
+                    <div>
+                      <strong>2. 解析為頁碼錨點 Markdown</strong>
+                      <label class="inline-check">
+                        <input id="opt-render-figures" type="checkbox" /> 同步輸出圖表頁 PNG
+                      </label>
+                      <label class="inline-check">
+                        <input id="opt-gen-packet" type="checkbox" checked /> 同時產生 Reading Packet
+                      </label>
+                    </div>
+                    <button id="btn-parse" class="btn btn-secondary" type="button">解析全文</button>
+                  </div>
+
+                  <div class="action-line">
+                    <div>
+                      <strong>3. 引用滾雪球 (Snowballing)</strong>
+                      <div class="inline-controls">
+                        <select id="snowball-dir">
+                          <option value="citations">被誰引用 (citations)</option>
+                          <option value="references">參考文獻 (references)</option>
+                          <option value="both">雙向擴展 (both)</option>
+                        </select>
+                        <input id="snowball-limit" type="number" min="1" max="30" value="8" class="input-sm" />
+                      </div>
+                    </div>
+                    <button id="btn-snowball" class="btn btn-secondary" type="button">展開引用</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Note Tab -->
+          <div id="tab-note" class="tab-panel">
+            <div class="panel-toolbar">
+              <div class="toolbar-info">
+                <span id="note-meta" class="meta-text"></span>
+              </div>
+              <div class="btn-row">
+                <button id="btn-toggle-note-edit" class="btn btn-secondary" type="button">編輯筆記</button>
+              </div>
+            </div>
+
+            <div id="note-view" class="note-view"></div>
+
+            <form id="note-form" class="card stack-form hidden">
+              <div class="form-row">
+                <label>評分（0–5 星）
+                  <input id="note-rating" type="number" min="0" max="5" value="4" />
+                </label>
+                <label>標籤（以逗號分隔）
+                  <input id="note-tags" type="text" placeholder="llm-agent, benchmark, safety" />
+                </label>
+                <label>閱讀模型／作者
+                  <input id="note-reader" type="text" value="human-web-ui" />
+                </label>
+              </div>
+              <label>TL;DR
+                <textarea id="note-tldr" rows="2" placeholder="1–2 句總結核心貢獻"></textarea>
+              </label>
+              <label>研究問題 (Research Problem)
+                <textarea id="note-problem" rows="2"></textarea>
+              </label>
+              <label>方法論 (Methodology)
+                <textarea id="note-method" rows="3"></textarea>
+              </label>
+              <label>資料集／實驗設定 (Datasets & Setup)
+                <textarea id="note-setup" rows="2"></textarea>
+              </label>
+              <label>主要發現（每行一條，建議附 [p.N]）
+                <textarea id="note-findings" rows="4"></textarea>
+              </label>
+              <label>限制與風險（每行一條，建議附 [p.N]）
+                <textarea id="note-limitations" rows="3"></textarea>
+              </label>
+              <label>值得引用的原文金句（每行一條，附 [p.N]）
+                <textarea id="note-quotes" rows="3"></textarea>
+              </label>
+              <label>與研究主題的關聯
+                <textarea id="note-relevance" rows="2"></textarea>
+              </label>
+              <div class="btn-row">
+                <button class="btn btn-primary" type="submit">儲存筆記並更新索引</button>
+                <button id="btn-cancel-note" class="btn btn-ghost" type="button">取消</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Parsed Full Text Tab -->
+          <div id="tab-parsed" class="tab-panel">
+            <div class="panel-toolbar">
+              <div class="inline-controls">
+                <label class="inline-check">
+                  <input id="parsed-body-only" type="checkbox" checked /> 僅顯示正文（排除參考文獻）
+                </label>
+                <button id="btn-reload-parsed" class="btn btn-secondary btn-sm" type="button">重新載入</button>
+              </div>
+              <span id="parsed-stats" class="meta-text"></span>
+            </div>
+            <div id="page-jumps" class="page-jumps"></div>
+            <div id="parsed-content" class="card parsed-reader"></div>
+          </div>
+
+          <!-- Packet Tab -->
+          <div id="tab-packet" class="tab-panel">
+            <div class="panel-toolbar">
+              <span id="packet-path" class="meta-text mono-id"></span>
+              <div class="btn-row">
+                <button id="btn-build-packet" class="btn btn-secondary btn-sm" type="button">產生／重新整理閱讀包</button>
+                <button id="btn-copy-packet" class="btn btn-primary btn-sm" type="button">複製全文</button>
+              </div>
+            </div>
+            <pre id="packet-content" class="card code-reader">尚未載入閱讀包。點擊上方「產生／重新整理閱讀包」按鈕。</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Synthesis View -->
+      <div id="synthesis-workspace" class="paper-workspace hidden">
+        <div class="paper-header">
+          <div class="panel-toolbar">
+            <div>
+              <h2 class="detail-title">跨論文文獻綜述 (`SYNTHESIS.md`)</h2>
+              <p class="meta-text">彙整已精讀筆記的跨篇比較、量化趨勢與研究缺口</p>
+            </div>
+            <div class="btn-row">
+              <button id="btn-syn-mode" class="btn btn-secondary" type="button">編輯 Markdown</button>
+              <button id="btn-syn-close" class="btn btn-ghost" type="button">返回文獻</button>
+            </div>
+          </div>
+        </div>
+        <div class="tab-panels">
+          <article id="synthesis-preview" class="card markdown-body"></article>
+          <form id="synthesis-form" class="card stack-form hidden">
+            <textarea id="synthesis-editor" rows="24" placeholder="# Literature Synthesis..."></textarea>
+            <div class="btn-row">
+              <button class="btn btn-primary" type="submit">儲存 SYNTHESIS.md</button>
+              <button id="btn-syn-cancel" class="btn btn-ghost" type="button">取消</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Academic Search Modal -->
+  <dialog id="search-dialog" class="modal">
+    <form id="search-form" class="modal-card stack-form">
+      <div class="card-head">
+        <h3>跨來源學術文獻搜尋</h3>
+        <button id="btn-close-search" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <label>搜尋關鍵字（建議使用英文學術關鍵詞）
+        <input id="search-query" type="text" required placeholder="e.g. retrieval augmented generation faithfulness evaluation" />
+      </label>
+      <div class="source-checks">
+        <label class="inline-check"><input type="checkbox" name="source" value="openalex" checked /> OpenAlex</label>
+        <label class="inline-check"><input type="checkbox" name="source" value="arxiv" checked /> arXiv</label>
+        <label class="inline-check"><input type="checkbox" name="source" value="semantic_scholar" checked /> Semantic Scholar</label>
+      </div>
+      <div class="form-row">
+        <label>起始年份
+          <input id="search-year-from" type="number" min="1950" max="2030" value="2023" />
+        </label>
+        <label>結束年份
+          <input id="search-year-to" type="number" min="1950" max="2030" placeholder="選填" />
+        </label>
+        <label>每來源上限
+          <input id="search-limit" type="number" min="1" max="30" value="10" />
+        </label>
+      </div>
+      <label class="inline-check">
+        <input id="search-oa-only" type="checkbox" /> 僅收錄 Open Access（含免費全文）
+      </label>
+      <div class="btn-row">
+        <button id="btn-run-search" class="btn btn-primary" type="submit">開始搜尋並寫入文庫</button>
+        <button id="btn-cancel-search" class="btn btn-ghost" type="button">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Auth Token Modal -->
+  <dialog id="auth-dialog" class="modal">
+    <form id="auth-form" class="modal-card stack-form">
+      <div class="card-head">
+        <h3>API 授權 Token</h3>
+        <button id="btn-close-auth" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <p class="hint">當後端以 `--auth-token` 或 `LITAGENT_API_TOKEN` 啟動時，在此填入 Bearer Token（僅暫存於目前分頁 sessionStorage）。</p>
+      <label>Bearer Token
+        <input id="auth-token-input" type="password" autocomplete="off" placeholder="留空表示清除 Token" />
+      </label>
+      <div class="btn-row">
+        <button class="btn btn-primary" type="submit">套用並重新載入</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

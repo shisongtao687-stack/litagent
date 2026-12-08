@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "litagent"
+version = "0.1.0"
+description = "Autonomous literature discovery, PDF parsing, modular HTTP API, and dual-mode (Agent + LLM API) reading toolkit."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["literature-review", "academic-search", "pdf-parser", "ai-agent", "openalex", "arxiv", "semantic-scholar"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "pymupdf>=1.24.0",
+]
+
+[project.scripts]
+litagent = "litagent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["litagent*"]
+exclude = ["tests*", "research*", "docs*", "skills*"]
+
+[tool.setuptools.package-data]
+"litagent.backend" = ["static/*"]

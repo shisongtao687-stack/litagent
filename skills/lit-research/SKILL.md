@@ -1,0 +1,103 @@
+---
+name: lit-research
+description: Autonomous academic literature discovery, citation snowballing, PDF parsing, and grounded deep-reading workflow powered by `litagent`. Use when the user asks to search papers, track a research area, deep-read PDFs (open-access or local), build a Markdown/Obsidian literature knowledge base, compare papers, or write a grounded literature review.
+---
+
+# Autonomous Literature Research Skill (`lit-research`)
+
+Follow this workflow to autonomously search, filter, download, parse, deep-read, and synthesize scientific literature with strict anti-hallucination grounding.
+
+## Prerequisites
+
+Ensure `litagent` is runnable (`litagent --help` or `python -m litagent --help`).
+Choose a dedicated library directory per research topic, e.g. `./research/<topic_slug>` via `--lib <dir>`.
+
+## Standard Operating Procedure
+
+### 1. Initialize & Multi-Source Search
+Decompose the user's research question into 1–3 concise English academic queries (even if the user asked in Chinese, academic APIs index English metadata far better).
+
+```bash
+litagent init --lib ./research/<topic> --topic "<Research Topic>"
+litagent search "<query 1>" --lib ./research/<topic> --sources openalex,semantic_scholar,arxiv --year-from 2022 --limit 15 --json
+```
+- Run additional queries if the topic spans multiple subfields. `litagent` automatically deduplicates by DOI, arXiv ID, and normalized title.
+- If a source returns a rate-limit warning (e.g., Semantic Scholar without `S2_API_KEY`), proceed with the remaining sources.
+
+### 2. Screen Candidates (Title + Abstract Triage)
+Inspect candidates before downloading full PDFs so irrelevant papers never bloat context:
+
+```bash
+litagent list --lib ./research/<topic> --status candidate --order score --limit 30 --json
+```
+Evaluate relevance, recency, citation impact, and diversity of methods, then mark selections:
+
+```bash
+litagent shortlist <id1> <id2> <id3> --lib ./research/<topic> --reason "<short rationale>"
+litagent reject <off_topic_id> --lib ./research/<topic> --reason "Off-topic"
+```
+
+### 3. Optional Citation Snowballing
+For 1–2 seminal or highly relevant papers, expand backward (references) and forward (citing papers) to avoid missing key work:
+
+```bash
+litagent snowball <seed_paper_id> --lib ./research/<topic> --direction both --limit 10
+```
+Screen newly discovered papers and shortlist any essential additions.
+
+### 4. Fetch Full Text (+ Paywall Handling)
+Download Open Access PDFs for shortlisted papers:
+
+```bash
+litagent fetch --lib ./research/<topic> --status shortlisted --json
+```
+- **Paywalled papers**: Never attempt to bypass paywalls or CAPTCHAs. Clearly list any missed papers (Title, DOI, URL) and tell the user they can drop legally obtained PDFs into a folder and run:
+  ```bash
+  litagent ingest <pdf_path_or_dir> --lib ./research/<topic> --parse
+  ```
+  (Or attach a specific PDF to an existing entry with `--paper-id <id>`.)
+
+### 5. Parse PDFs to Page-Anchored Markdown
+Convert fetched PDFs into clean `[Page N]`-anchored Markdown and Agent reading packets:
+
+```bash
+litagent parse --lib ./research/<topic> --status fetched --packet --json
+```
+- Add `--render-figures` if the topic relies heavily on charts, waveforms, architectures, or tables so page PNGs are saved under `parsed/figures/<paper_id>/` for multimodal inspection.
+
+### 6. Grounded Deep Reading (Dual Mode)
+
+#### Mode A — Coding Agent / Subagent Mode (Default, Zero API Key)
+1. For each parsed paper, read `parsed/<paper_id>_packet.md` (or launch parallel subagents, one paper per subagent, when reading 3+ papers).
+2. Follow the **Anti-Hallucination Rules**:
+   - Use ONLY information present in the parsed text (and rendered figure PNGs if inspected).
+   - Attach exact page citations `[p.N]` to every key finding, quantitative number, limitation, and quote.
+   - If a detail is absent, explicitly write `"Not specified in provided text"`.
+3. Save each paper's structured JSON note:
+   ```bash
+   litagent save-note <paper_id> --lib ./research/<topic> --from-json <note.json> --reader-model "<your_model_name>"
+   ```
+   This persists the note to SQLite, writes Obsidian-compatible `notes/<paper_id>.md`, and updates `INDEX.md` + `papers.bib`.
+
+#### Mode B — Unattended LLM API Mode (When API Key is Configured)
+If the user explicitly wants unattended API execution (`OPENAI_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`):
+```bash
+litagent read --lib ./research/<topic> --status parsed
+litagent synthesize --lib ./research/<topic>
+```
+
+### 7. Cross-Paper Synthesis & Verification
+In Mode A, read all `notes/<paper_id>.md` files and write `<lib>/SYNTHESIS.md` containing:
+1. **Executive Summary**
+2. **Taxonomy & Methodological Comparison** (Markdown comparison table)
+3. **Key Findings & Quantitative Trends**
+4. **Contradictions, Limitations & Open Research Gaps**
+5. **Recommended Reading Order**
+
+Every factual claim in `SYNTHESIS.md` MUST cite `[paper_id, p.N]` from the verified reading notes. Never cite papers not present in the library.
+
+Finally, refresh the index and BibTeX:
+```bash
+litagent export --lib ./research/<topic>
+```
+Present clickable links to `INDEX.md`, `SYNTHESIS.md`, `papers.bib`, and individual `notes/<paper_id>.md` files.

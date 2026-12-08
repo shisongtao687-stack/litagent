@@ -1,0 +1,786 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from .models import Paper, ReadingNote
+from .parser import fetch_paper_pdf, ingest_local_pdf, parse_pdf_to_markdown
+from .reader import (
+    LLMClient,
+    export_library,
+    extract_body_for_reading,
+    save_note_and_markdown,
+    write_reading_packet,
+)
+from .reader.llm_client import has_llm_credentials, resolve_llm_config
+from .reader.prompts import (
+    build_deep_read_prompt,
+    build_screening_prompt,
+    build_synthesis_prompt,
+)
+from .sources import search_all, snowball_paper
+from .storage import LibraryStore
+
+
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _resolve_store(lib: str) -> LibraryStore:
+    return LibraryStore(Path(lib))
+
+
+def _format_paper_line(p: Paper) -> str:
+    oa = "PDF" if (p.pdf_url or p.local_pdf_path) else "NO-PDF"
+    year = p.year or "n.d."
+    srcs = ",".join(p.sources)
+    return (
+        f"[{p.paper_id}] ({year} | cites:{p.citation_count} | {oa} | {p.status} | score:{p.relevance_score:.2f} | {srcs})\n"
+        f"  {p.title}"
+    )
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    if args.topic:
+        store.set_meta("topic", args.topic)
+    index_path, bib_path = export_library(store, topic=args.topic or "")
+    if args.json:
+        _print_json({"library": str(store.root), "topic": store.get_meta("topic"), "index": str(index_path), "bib": str(bib_path)})
+    else:
+        print(f"Initialized literature library at: {store.root}")
+        if args.topic:
+            print(f"Topic: {args.topic}")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    if args.topic:
+        store.set_meta("topic", args.topic)
+    elif not store.get_meta("topic"):
+        store.set_meta("topic", args.query)
+
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()]
+    papers, warnings = search_all(
+        args.query,
+        sources=sources,
+        limit_per_source=args.limit,
+        year_from=args.year_from,
+        year_to=args.year_to,
+        oa_only=args.oa_only,
+    )
+
+    new_count = 0
+    saved_papers: list[Paper] = []
+    for p in papers:
+        saved, is_new = store.upsert_paper(p)
+        if is_new:
+            new_count += 1
+        saved_papers.append(saved)
+
+    export_library(store)
+
+    if args.json:
+        _print_json(
+            {
+                "query": args.query,
+                "total_returned": len(saved_papers),
+                "newly_added": new_count,
+                "warnings": warnings,
+                "papers": [p.to_dict() for p in saved_papers],
+            }
+        )
+    else:
+        for w in warnings:
+            print(f"WARN: {w}", file=sys.stderr)
+        print(f"Search '{args.query}': {len(saved_papers)} unique papers ({new_count} new) saved to {store.root}\n")
+        for p in saved_papers[: args.show]:
+            print(_format_paper_line(p))
+    return 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    statuses = [s.strip() for s in args.status.split(",") if s.strip()] if args.status else None
+    papers = store.list_papers(statuses=statuses, limit=args.limit, order_by=args.order)
+    if args.json:
+        _print_json([p.to_dict() for p in papers])
+    else:
+        print(f"Library: {store.root} ({len(papers)} papers shown)\n")
+        for p in papers:
+            print(_format_paper_line(p))
+            if args.abstract and p.abstract:
+                snippet = p.abstract[:280].replace("\n", " ")
+                print(f"  Abstract: {snippet}{'...' if len(p.abstract) > 280 else ''}")
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    paper = store.get_paper(args.paper_id)
+    if not paper:
+        print(f"Paper not found: {args.paper_id}", file=sys.stderr)
+        return 1
+    note = store.get_note(args.paper_id)
+    if args.json:
+        _print_json({"paper": paper.to_dict(), "note": note.to_dict() if note else None})
+    else:
+        print(_format_paper_line(paper))
+        print(f"  Authors : {', '.join(paper.authors)}")
+        print(f"  Venue   : {paper.venue or 'N/A'}")
+        print(f"  DOI     : {paper.doi or 'N/A'}")
+        print(f"  arXiv   : {paper.arxiv_id or 'N/A'}")
+        print(f"  URL     : {paper.url or 'N/A'}")
+        print(f"  PDF URL : {paper.pdf_url or 'N/A'}")
+        print(f"  Local   : {paper.local_pdf_path or 'N/A'}")
+        print(f"  Parsed  : {paper.parsed_md_path or 'N/A'}")
+        print(f"  Note    : {paper.note_md_path or 'N/A'}")
+        if paper.abstract:
+            print(f"\nAbstract:\n{paper.abstract}")
+    return 0
+
+
+def cmd_set_status(args: argparse.Namespace, target_status: str) -> int:
+    store = _resolve_store(args.lib)
+    updated = store.update_status(args.ids, target_status, reason=args.reason, score=args.score)
+    export_library(store)
+    if args.json:
+        _print_json({"status": target_status, "updated": updated, "ids": args.ids})
+    else:
+        print(f"Marked {updated} paper(s) as `{target_status}`.")
+    return 0
+
+
+def cmd_snowball(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    seed = store.get_paper(args.paper_id)
+    if not seed:
+        print(f"Seed paper not found: {args.paper_id}", file=sys.stderr)
+        return 1
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()]
+    found, warnings = snowball_paper(seed, direction=args.direction, limit=args.limit, sources=sources)
+    new_count = 0
+    saved: list[Paper] = []
+    for p in found:
+        sp, is_new = store.upsert_paper(p)
+        if is_new:
+            new_count += 1
+        saved.append(sp)
+    export_library(store)
+    if args.json:
+        _print_json({"seed": seed.paper_id, "returned": len(saved), "new": new_count, "warnings": warnings, "papers": [p.to_dict() for p in saved]})
+    else:
+        for w in warnings:
+            print(f"WARN: {w}", file=sys.stderr)
+        print(f"Snowball ({args.direction}) from `{seed.paper_id}`: {len(saved)} papers ({new_count} new)\n")
+        for p in saved[:15]:
+            print(_format_paper_line(p))
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    target = Path(args.path)
+    pdf_files = sorted(target.glob("*.pdf")) if target.is_dir() else [target]
+    if not pdf_files:
+        print(f"No PDF files found at: {target}", file=sys.stderr)
+        return 1
+
+    ingested: list[Paper] = []
+    for pdf in pdf_files:
+        paper = ingest_local_pdf(
+            pdf,
+            store,
+            paper_id=args.paper_id if len(pdf_files) == 1 else None,
+            title=args.title if len(pdf_files) == 1 else None,
+            enrich=not args.no_enrich,
+        )
+        ingested.append(paper)
+        if args.parse:
+            res = parse_pdf_to_markdown(
+                paper,
+                paper.local_pdf_path,
+                store.parsed_dir,
+                store.figures_dir,
+                render_figures=args.render_figures,
+            )
+            paper.parsed_md_path = res.md_path
+            paper.page_count = res.page_count
+            paper.status = "parsed"
+            store.upsert_paper(paper)
+
+    export_library(store)
+    if args.json:
+        _print_json([p.to_dict() for p in ingested])
+    else:
+        for p in ingested:
+            print(f"Ingested `{p.paper_id}` ({p.page_count} pages, status={p.status}): {p.title}")
+    return 0
+
+
+def _select_papers(store: LibraryStore, ids: list[str] | None, status_csv: str | None) -> list[Paper]:
+    if ids:
+        out: list[Paper] = []
+        for pid in ids:
+            p = store.get_paper(pid)
+            if p:
+                out.append(p)
+        return out
+    statuses = [s.strip() for s in (status_csv or "").split(",") if s.strip()]
+    return store.list_papers(statuses=statuses or None)
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    targets = _select_papers(store, args.ids, args.status)
+    results = []
+    for paper in targets:
+        res = fetch_paper_pdf(paper, store.raw_dir, force=args.force)
+        if res.ok:
+            paper.local_pdf_path = res.pdf_path
+            if paper.status in ("candidate", "shortlisted"):
+                paper.status = "fetched"
+            store.upsert_paper(paper)
+        results.append(res.__dict__)
+    export_library(store)
+
+    if args.json:
+        _print_json(results)
+    else:
+        ok_n = sum(1 for r in results if r["ok"])
+        print(f"Fetched {ok_n}/{len(results)} PDF(s).")
+        for r in results:
+            tag = "OK" if r["ok"] else "MISS"
+            print(f"  [{tag}] {r['paper_id']}: {r['reason']}")
+    return 0
+
+
+def cmd_parse(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    targets = _select_papers(store, args.ids, args.status)
+    results = []
+    topic = store.get_meta("topic", "")
+    for paper in targets:
+        if not paper.local_pdf_path or not Path(paper.local_pdf_path).exists():
+            results.append({"paper_id": paper.paper_id, "ok": False, "reason": "local PDF missing; run fetch or ingest"})
+            continue
+        parsed = parse_pdf_to_markdown(
+            paper,
+            paper.local_pdf_path,
+            store.parsed_dir,
+            store.figures_dir,
+            render_figures=args.render_figures,
+        )
+        paper.parsed_md_path = parsed.md_path
+        paper.page_count = parsed.page_count
+        if paper.status in ("candidate", "shortlisted", "fetched"):
+            paper.status = "parsed"
+        store.upsert_paper(paper)
+        packet_path = ""
+        if args.packet:
+            packet_path = str(write_reading_packet(paper, store, topic=topic))
+        results.append(
+            {
+                "paper_id": paper.paper_id,
+                "ok": True,
+                "md_path": parsed.md_path,
+                "packet_path": packet_path,
+                "pages": parsed.page_count,
+                "body_chars": parsed.body_char_count,
+                "captions": len(parsed.captions),
+                "rendered_pages": len(parsed.rendered_pages),
+            }
+        )
+    export_library(store)
+
+    if args.json:
+        _print_json(results)
+    else:
+        ok_n = sum(1 for r in results if r["ok"])
+        print(f"Parsed {ok_n}/{len(results)} PDF(s) to Markdown.")
+        for r in results:
+            if r["ok"]:
+                print(
+                    f"  [OK] {r['paper_id']}: {r['pages']}p, {r['body_chars']} chars, "
+                    f"{r['captions']} captions -> {r['md_path']}"
+                )
+            else:
+                print(f"  [SKIP] {r['paper_id']}: {r['reason']}")
+    return 0
+
+
+def cmd_packet(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    paper = store.get_paper(args.paper_id)
+    if not paper:
+        print(f"Paper not found: {args.paper_id}", file=sys.stderr)
+        return 1
+    packet_path = write_reading_packet(
+        paper,
+        store,
+        topic=args.topic or store.get_meta("topic", ""),
+        max_chars=args.max_chars,
+    )
+    if args.stdout:
+        print(packet_path.read_text(encoding="utf-8"))
+    elif args.json:
+        _print_json({"paper_id": paper.paper_id, "packet_path": str(packet_path)})
+    else:
+        print(f"Reading packet written to: {packet_path}")
+    return 0
+
+
+def cmd_save_note(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    paper = store.get_paper(args.paper_id)
+    if not paper:
+        print(f"Paper not found: {args.paper_id}", file=sys.stderr)
+        return 1
+
+    if args.from_json == "-":
+        raw_text = sys.stdin.read()
+    else:
+        raw_text = Path(args.from_json).read_text(encoding="utf-8")
+
+    data = json.loads(raw_text)
+    data["paper_id"] = paper.paper_id
+    if args.reader_model:
+        data["reader_model"] = args.reader_model
+    note = ReadingNote.from_dict(data)
+    note_path = save_note_and_markdown(paper, note, store)
+    index_path, bib_path = export_library(store)
+
+    if args.json:
+        _print_json({"paper_id": paper.paper_id, "note_path": str(note_path), "index": str(index_path), "bib": str(bib_path)})
+    else:
+        print(f"Saved reading note for `{paper.paper_id}` -> {note_path}")
+    return 0
+
+
+def cmd_screen(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    topic = args.topic or store.get_meta("topic", "")
+    if not topic:
+        print("Topic is required (--topic or set via init/search).", file=sys.stderr)
+        return 1
+    candidates = store.list_papers(statuses=["candidate"], limit=args.max_candidates, order_by="score")
+    if not candidates:
+        print("No candidate papers to screen.")
+        return 0
+
+    cfg = resolve_llm_config(provider=args.provider, model=args.model, base_url=args.base_url)
+    client = LLMClient(cfg)
+    system, user = build_screening_prompt(topic, candidates, top_k=args.top)
+    result = client.complete_json(system, user)
+
+    shortlisted: list[str] = []
+    for item in result.get("shortlist") or []:
+        pid = item.get("paper_id")
+        if pid:
+            store.update_status([pid], "shortlisted", reason=str(item.get("reason", "")), score=float(item.get("score", 0.0) or 0.0))
+            shortlisted.append(pid)
+    rejected: list[str] = []
+    for item in result.get("reject") or []:
+        pid = item.get("paper_id")
+        if pid:
+            store.update_status([pid], "rejected", reason=str(item.get("reason", "")))
+            rejected.append(pid)
+
+    export_library(store, topic=topic)
+    if args.json:
+        _print_json({"model": cfg.model, "shortlisted": shortlisted, "rejected": rejected})
+    else:
+        print(f"Screened {len(candidates)} candidates with {cfg.provider}/{cfg.model}: {len(shortlisted)} shortlisted, {len(rejected)} rejected.")
+    return 0
+
+
+def cmd_read(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    topic = args.topic or store.get_meta("topic", "")
+    targets = _select_papers(store, args.ids, args.status)
+    if not targets:
+        print("No parsed papers ready to read.")
+        return 0
+
+    cfg = resolve_llm_config(provider=args.provider, model=args.model, base_url=args.base_url)
+    client = LLMClient(cfg)
+    completed = []
+    for paper in targets:
+        if not paper.parsed_md_path or not Path(paper.parsed_md_path).exists():
+            print(f"SKIP `{paper.paper_id}`: not parsed yet.", file=sys.stderr)
+            continue
+        body = extract_body_for_reading(paper.parsed_md_path, max_chars=args.max_chars)
+        system, user = build_deep_read_prompt(paper, body, topic=topic)
+        data = client.complete_json(system, user)
+        data["paper_id"] = paper.paper_id
+        data["reader_model"] = f"{cfg.provider}/{cfg.model}"
+        note = ReadingNote.from_dict(data)
+        note_path = save_note_and_markdown(paper, note, store)
+        completed.append({"paper_id": paper.paper_id, "note_path": str(note_path), "rating": note.rating})
+        if not args.json:
+            print(f"[READ] `{paper.paper_id}` (rating={note.rating}) -> {note_path}")
+
+    export_library(store, topic=topic)
+    if args.json:
+        _print_json({"model": f"{cfg.provider}/{cfg.model}", "completed": completed})
+    return 0
+
+
+def cmd_synthesize(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    topic = args.topic or store.get_meta("topic", "Literature Review")
+    notes = store.list_notes()
+    pairs: list[tuple[Paper, ReadingNote]] = []
+    for pid, note in notes.items():
+        paper = store.get_paper(pid)
+        if paper:
+            pairs.append((paper, note))
+    if not pairs:
+        print("No reading notes available to synthesize.", file=sys.stderr)
+        return 1
+
+    cfg = resolve_llm_config(provider=args.provider, model=args.model, base_url=args.base_url)
+    client = LLMClient(cfg)
+    system, user = build_synthesis_prompt(topic, pairs)
+    md = client.complete(system, user, json_mode=False)
+
+    out_path = store.root / "SYNTHESIS.md"
+    out_path.write_text(md.strip() + "\n", encoding="utf-8")
+    export_library(store, topic=topic)
+    if args.json:
+        _print_json({"synthesis_path": str(out_path), "papers_count": len(pairs), "model": f"{cfg.provider}/{cfg.model}"})
+    else:
+        print(f"Synthesized {len(pairs)} papers -> {out_path}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    index_path, bib_path = export_library(store)
+    if args.json:
+        _print_json({"index": str(index_path), "bib": str(bib_path), "counts": store.status_counts()})
+    else:
+        print(f"Exported:\n  INDEX : {index_path}\n  BibTeX: {bib_path}")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    store = _resolve_store(args.lib)
+    counts = store.status_counts()
+    total = sum(counts.values())
+    payload = {
+        "library": str(store.root),
+        "topic": store.get_meta("topic", ""),
+        "total": total,
+        "counts": counts,
+        "llm_api_configured": has_llm_credentials(),
+    }
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"Library : {store.root}")
+        print(f"Topic   : {payload['topic'] or '(not set)'}")
+        print(f"Total   : {total} papers | {counts}")
+        print(f"LLM API : {'configured' if payload['llm_api_configured'] else 'not configured (use Agent mode)'}")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """One-command end-to-end pipeline supporting both `agent` (no API key) and `api` modes."""
+    store = _resolve_store(args.lib)
+    topic = args.topic or args.query
+    store.set_meta("topic", topic)
+
+    mode = args.mode
+    if mode == "auto":
+        mode = "api" if has_llm_credentials() else "agent"
+
+    print(f"=== litagent run ({mode} mode) | query: {args.query} ===")
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()]
+    papers, warnings = search_all(
+        args.query,
+        sources=sources,
+        limit_per_source=args.limit,
+        year_from=args.year_from,
+        year_to=args.year_to,
+        oa_only=args.oa_only,
+    )
+    for w in warnings:
+        print(f"WARN: {w}", file=sys.stderr)
+    saved = [store.upsert_paper(p)[0] for p in papers]
+    print(f"[1/4] Discovered {len(saved)} unique papers.")
+
+    if mode == "api":
+        cfg = resolve_llm_config(provider=args.provider, model=args.model, base_url=args.base_url)
+        client = LLMClient(cfg)
+        candidates = store.list_papers(statuses=["candidate"], limit=30, order_by="score")
+        if candidates:
+            system, user = build_screening_prompt(topic, candidates, top_k=args.top)
+            res = client.complete_json(system, user)
+            for item in res.get("shortlist") or []:
+                if item.get("paper_id"):
+                    store.update_status([item["paper_id"]], "shortlisted", reason=str(item.get("reason", "")))
+        shortlisted = store.list_papers(statuses=["shortlisted"], limit=args.top, order_by="score")
+    else:
+        # Heuristic auto-shortlist top OA papers so reading packets are immediately prepared
+        oa_candidates = [p for p in store.list_papers(statuses=["candidate"], order_by="score") if p.pdf_url]
+        picked = oa_candidates[: args.top]
+        store.update_status([p.paper_id for p in picked], "shortlisted", reason="auto-shortlisted top OA by heuristic score")
+        shortlisted = store.list_papers(statuses=["shortlisted"], limit=args.top, order_by="score")
+
+    print(f"[2/4] Shortlisted {len(shortlisted)} papers for full-text fetch.")
+
+    parsed_packets: list[str] = []
+    for p in shortlisted:
+        fres = fetch_paper_pdf(p, store.raw_dir)
+        if not fres.ok:
+            print(f"  [MISS] {p.paper_id}: {fres.reason}")
+            continue
+        p.local_pdf_path = fres.pdf_path
+        p.status = "fetched"
+        store.upsert_paper(p)
+
+        pres = parse_pdf_to_markdown(p, p.local_pdf_path, store.parsed_dir, store.figures_dir, render_figures=args.render_figures)
+        p.parsed_md_path = pres.md_path
+        p.page_count = pres.page_count
+        p.status = "parsed"
+        store.upsert_paper(p)
+        pkt = write_reading_packet(p, store, topic=topic)
+        parsed_packets.append(str(pkt))
+        print(f"  [PARSED] {p.paper_id} ({pres.page_count}p) -> {pkt}")
+
+    print(f"[3/4] Fetched & parsed {len(parsed_packets)} papers.")
+
+    if mode == "api":
+        cfg = resolve_llm_config(provider=args.provider, model=args.model, base_url=args.base_url)
+        client = LLMClient(cfg)
+        for p in store.list_papers(statuses=["parsed"]):
+            body = extract_body_for_reading(p.parsed_md_path)
+            sys_p, usr_p = build_deep_read_prompt(p, body, topic=topic)
+            data = client.complete_json(sys_p, usr_p)
+            data["paper_id"] = p.paper_id
+            data["reader_model"] = f"{cfg.provider}/{cfg.model}"
+            save_note_and_markdown(p, ReadingNote.from_dict(data), store)
+            print(f"  [READ] {p.paper_id}")
+
+        notes = store.list_notes()
+        pairs = [(store.get_paper(pid), n) for pid, n in notes.items() if store.get_paper(pid)]
+        if pairs:
+            sys_s, usr_s = build_synthesis_prompt(topic, pairs)  # type: ignore[arg-type]
+            md = client.complete(sys_s, usr_s, json_mode=False)
+            (store.root / "SYNTHESIS.md").write_text(md.strip() + "\n", encoding="utf-8")
+            print(f"[4/4] Literature review written to {store.root / 'SYNTHESIS.md'}")
+    else:
+        print("[4/4] Agent Mode ready! Read each packet above and save notes with:")
+        print(f'      litagent save-note <paper_id> --lib "{store.root}" --from-json <note.json>')
+
+    index_path, bib_path = export_library(store, topic=topic)
+    print(f"\nOutputs updated:\n  INDEX : {index_path}\n  BibTeX: {bib_path}")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .backend import BackendConfig, create_server
+
+    try:
+        allowed_hosts = tuple(h.strip() for h in (args.allowed_hosts or "").split(",") if h.strip())
+        config = BackendConfig(
+            lib_dir=args.lib,
+            host=args.host,
+            port=args.port,
+            cors_origin=args.cors_origin,
+            auth_token=args.auth_token,
+            allowed_hosts=allowed_hosts,
+        )
+        with create_server(config) as server:
+            print(f"Serving litagent on http://{args.host}:{server.server_port}", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    except (ValueError, OSError) as exc:
+        print(f"litagent serve: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="litagent",
+        description="Autonomous literature search, PDF parsing, and dual-mode (Agent + LLM API) reading toolkit.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve = sub.add_parser("serve", help="Serve the library HTTP API")
+    serve.add_argument("--lib", default="./lit_library")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--cors-origin", default="")
+    serve.add_argument("--auth-token", default=os.getenv("LITAGENT_API_TOKEN", ""))
+    serve.add_argument("--allowed-hosts", default="", help="Comma-separated allowed Host headers (useful with 0.0.0.0 or ::)")
+    serve.set_defaults(func=cmd_serve)
+
+    def add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--lib", default="./lit_library", help="Path to the literature library folder (default: ./lit_library)")
+        p.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    def add_llm_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--provider", default=None, help="LLM provider: openai | gemini | anthropic")
+        p.add_argument("--model", default=None, help="Model override (or set LITAGENT_MODEL)")
+        p.add_argument("--base-url", default=None, help="Custom OpenAI-compatible base URL")
+
+    p_init = sub.add_parser("init", help="Initialize a literature library folder")
+    add_common(p_init)
+    p_init.add_argument("--topic", default="", help="Research topic description")
+    p_init.set_defaults(func=cmd_init)
+
+    p_search = sub.add_parser("search", help="Search OpenAlex, Semantic Scholar, and arXiv")
+    add_common(p_search)
+    p_search.add_argument("query", help="Search query string")
+    p_search.add_argument("--sources", default="openalex,semantic_scholar,arxiv", help="Comma-separated sources")
+    p_search.add_argument("--limit", type=int, default=15, help="Results per source (default: 15)")
+    p_search.add_argument("--year-from", type=int, default=None)
+    p_search.add_argument("--year-to", type=int, default=None)
+    p_search.add_argument("--oa-only", action="store_true", help="Only Open Access papers")
+    p_search.add_argument("--topic", default="", help="Optional topic label to store")
+    p_search.add_argument("--show", type=int, default=15, help="Max results printed to terminal")
+    p_search.set_defaults(func=cmd_search)
+
+    p_list = sub.add_parser("list", help="List papers in the library")
+    add_common(p_list)
+    p_list.add_argument("--status", default="", help="Filter statuses (comma-separated)")
+    p_list.add_argument("--order", choices=["score", "citations", "year", "updated"], default="score")
+    p_list.add_argument("--limit", type=int, default=30)
+    p_list.add_argument("--abstract", action="store_true", help="Show abstract snippets")
+    p_list.set_defaults(func=cmd_list)
+
+    p_show = sub.add_parser("show", help="Show full metadata for one paper")
+    add_common(p_show)
+    p_show.add_argument("paper_id")
+    p_show.set_defaults(func=cmd_show)
+
+    for cmd_name, target_st in (("shortlist", "shortlisted"), ("reject", "rejected")):
+        p_st = sub.add_parser(cmd_name, help=f"Mark papers as {target_st}")
+        add_common(p_st)
+        p_st.add_argument("ids", nargs="+", help="Paper IDs")
+        p_st.add_argument("--reason", default=None)
+        p_st.add_argument("--score", type=float, default=None)
+        p_st.set_defaults(func=lambda a, st=target_st: cmd_set_status(a, st))
+
+    p_snow = sub.add_parser("snowball", help="Expand references and citations from a seed paper")
+    add_common(p_snow)
+    p_snow.add_argument("paper_id")
+    p_snow.add_argument("--direction", choices=["both", "references", "citations"], default="both")
+    p_snow.add_argument("--limit", type=int, default=10)
+    p_snow.add_argument("--sources", default="openalex,semantic_scholar")
+    p_snow.set_defaults(func=cmd_snowball)
+
+    p_ingest = sub.add_parser("ingest", help="Import local PDF file or folder (e.g. paywalled papers)")
+    add_common(p_ingest)
+    p_ingest.add_argument("path", help="PDF file or directory of PDFs")
+    p_ingest.add_argument("--paper-id", default=None, help="Attach PDF to an existing paper_id")
+    p_ingest.add_argument("--title", default=None, help="Override title")
+    p_ingest.add_argument("--no-enrich", action="store_true", help="Skip OpenAlex DOI enrichment")
+    p_ingest.add_argument("--parse", action="store_true", help="Also parse to Markdown immediately")
+    p_ingest.add_argument("--render-figures", action="store_true", help="Render figure pages to PNG")
+    p_ingest.set_defaults(func=cmd_ingest)
+
+    p_fetch = sub.add_parser("fetch", help="Download Open Access PDFs")
+    add_common(p_fetch)
+    p_fetch.add_argument("--ids", nargs="*", default=None, help="Specific paper IDs")
+    p_fetch.add_argument("--status", default="shortlisted", help="Status filter when --ids not given")
+    p_fetch.add_argument("--force", action="store_true")
+    p_fetch.set_defaults(func=cmd_fetch)
+
+    p_parse = sub.add_parser("parse", help="Parse downloaded PDFs to page-anchored Markdown")
+    add_common(p_parse)
+    p_parse.add_argument("--ids", nargs="*", default=None)
+    p_parse.add_argument("--status", default="fetched")
+    p_parse.add_argument("--render-figures", action="store_true", help="Render pages with figures/tables as PNG")
+    p_parse.add_argument("--packet", action="store_true", help="Also generate Agent reading packets")
+    p_parse.set_defaults(func=cmd_parse)
+
+    p_pkt = sub.add_parser("packet", help="Generate a reading packet for an AI Agent / Subagent")
+    add_common(p_pkt)
+    p_pkt.add_argument("paper_id")
+    p_pkt.add_argument("--topic", default="")
+    p_pkt.add_argument("--max-chars", type=int, default=48000)
+    p_pkt.add_argument("--stdout", action="store_true", help="Print packet directly to stdout")
+    p_pkt.set_defaults(func=cmd_packet)
+
+    p_save = sub.add_parser("save-note", help="Save a structured JSON reading note produced by an AI Agent")
+    add_common(p_save)
+    p_save.add_argument("paper_id")
+    p_save.add_argument("--from-json", required=True, help="Path to JSON file, or '-' to read from stdin")
+    p_save.add_argument("--reader-model", default="agent")
+    p_save.set_defaults(func=cmd_save_note)
+
+    p_screen = sub.add_parser("screen", help="[LLM API mode] Auto-screen candidates")
+    add_common(p_screen)
+    add_llm_args(p_screen)
+    p_screen.add_argument("--topic", default="")
+    p_screen.add_argument("--top", type=int, default=6)
+    p_screen.add_argument("--max-candidates", type=int, default=30)
+    p_screen.set_defaults(func=cmd_screen)
+
+    p_read = sub.add_parser("read", help="[LLM API mode] Deep-read parsed papers via LLM API")
+    add_common(p_read)
+    add_llm_args(p_read)
+    p_read.add_argument("--ids", nargs="*", default=None)
+    p_read.add_argument("--status", default="parsed")
+    p_read.add_argument("--topic", default="")
+    p_read.add_argument("--max-chars", type=int, default=48000)
+    p_read.set_defaults(func=cmd_read)
+
+    p_syn = sub.add_parser("synthesize", help="[LLM API mode] Synthesize all reading notes into SYNTHESIS.md")
+    add_common(p_syn)
+    add_llm_args(p_syn)
+    p_syn.add_argument("--topic", default="")
+    p_syn.set_defaults(func=cmd_synthesize)
+
+    p_exp = sub.add_parser("export", help="Regenerate INDEX.md and papers.bib")
+    add_common(p_exp)
+    p_exp.set_defaults(func=cmd_export)
+
+    p_stat = sub.add_parser("status", help="Show library summary and API status")
+    add_common(p_stat)
+    p_stat.set_defaults(func=cmd_status)
+
+    p_run = sub.add_parser("run", help="End-to-end pipeline (supports both Agent mode and LLM API mode)")
+    add_common(p_run)
+    add_llm_args(p_run)
+    p_run.add_argument("query", help="Search query")
+    p_run.add_argument("--topic", default="", help="Research topic label")
+    p_run.add_argument("--sources", default="openalex,semantic_scholar,arxiv")
+    p_run.add_argument("--limit", type=int, default=15)
+    p_run.add_argument("--top", type=int, default=5, help="Max papers to shortlist & parse")
+    p_run.add_argument("--year-from", type=int, default=None)
+    p_run.add_argument("--year-to", type=int, default=None)
+    p_run.add_argument("--oa-only", action="store_true")
+    p_run.add_argument("--render-figures", action="store_true")
+    p_run.add_argument("--mode", choices=["auto", "agent", "api"], default="auto")
+    p_run.set_defaults(func=cmd_run)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Ensure UTF-8 stdout on Windows terminals
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
