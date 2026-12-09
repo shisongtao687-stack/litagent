@@ -4,7 +4,7 @@
 
 - **跨領域多源檢索**：同時查詢 **OpenAlex**、**Semantic Scholar**、**arXiv**，自動依 DOI / arXiv ID / 標題去重並排序。
 - **引用滾雪球（Snowballing）**：針對關鍵論文自動往回查 References、往後查 Citations。
-- **付費牆務實解方（校園網路 / SSL VPN + Unpaywall OA）**：自動下載 Open Access PDF 並接續官方 **Unpaywall API** 補查全球大學機構典藏庫（Green OA）並驗證 `%PDF-` 標頭；內建 `litagent campus` 自動偵測校園網路／SSL VPN 狀態、安全喚起學校 VPN 或官方入口、產出 `PAYWALLED.md`（可附學校 EZproxy 連結），並支援從本機資料夾（`litagent ingest`）或 Zotero 桌面版附件（`litagent campus ingest-zotero`）一鍵匯入你合法下載的訂閱 PDF。
+- **付費牆務實解方（校園網路 / SSL VPN + Unpaywall / Europe PMC）**：自動下載 Open Access PDF 並接續官方 **Unpaywall API** 與 **Europe PMC（PubMed Central）** 補查合法 Green/Gold OA 與 `%PDF-` 驗證；內建 `litagent campus` 自動偵測校園網路／SSL VPN 狀態、安全喚起學校 VPN 或官方入口、產出 `PAYWALLED.md`（含學校 EZproxy、ResearchGate、**NDDS 館際合作申請欄位**與**通訊作者英文索取全文信草稿**），並支援從本機資料夾（`litagent ingest`）或 Zotero 桌面版附件（`litagent campus ingest-zotero`）一鍵匯入你合法下載的訂閱 PDF。
 - **防幻覺頁碼錨點解析**：使用 `PyMuPDF` 轉出帶 `## [Page N]` 錨點的乾淨 Markdown、自動抽取圖表標題、分離參考文獻區，並可選輸出圖表頁面 PNG 供多模態模型檢視。
 - **雙模式閱讀**：
   1. **Coding Agent / Subagent 模式（免額外 LLM API Key）**：產出精簡 Reading Packet，讓 Antigravity / Claude Code / Codex / Cursor 直接讀或派並行 Subagent 精讀，再寫回結構化知識庫。
@@ -156,7 +156,7 @@ litagent serve --lib ./research/demo --host 0.0.0.0 --port 8765 `
 | | `POST /api/citations/render` | 編譯 `.docx` 內 `[[cite:...]]` 為真正上標與文末參考文獻（64 MiB 解壓保護） |
 | | `POST /api/citations/insert` | 於指定錨點文字後插入引文並依全文實際順序自動重排所有編號 |
 | 校園網路與付費清單 | `GET /api/campus/status` | 偵測所屬大學、目前是否為校內 IP 與已安裝 SSL VPN 用戶端（支援 `?offline=true`） |
-| | `POST /api/campus/paywalled` | 原子產出 `PAYWALLED.md` 待人工／校園訂閱下載清單（可附 `https://` EZproxy 前綴） |
+| | `POST /api/campus/paywalled` | 原子產出 `PAYWALLED.md`（含 DOI、EZproxy、ResearchGate、NDDS 欄位與作者索取信草稿） |
 
 ### 部署適用邊界
 
@@ -193,7 +193,7 @@ litagent cite render draft.docx --out final.docx --lib ./research/demo --style g
 
 ## 校園網路／SSL VPN 偵測與合法訂閱論文接軌（`litagent campus`）
 
-`fetch` 會先嘗試合法 OA PDF 與 arXiv，若未命中會自動透過官方 **Unpaywall API** 補查全球大學機構典藏庫（Green OA）。遇到僅限校園訂閱的付費論文時，使用 `litagent campus` 安全銜接你的校園網路與 VPN（絕不繞過付費牆、絕不儲存明文密碼）：
+`fetch` 會先嘗試合法 OA PDF 與 arXiv，若未命中會自動透過官方 **Unpaywall API** 與 **Europe PMC / PubMed Central** 補查全球大學機構典藏庫與生醫公開全文（Green/Gold OA）。遇到僅限校園訂閱或學校未訂的付費論文時，使用 `litagent campus` 安全銜接合法管道（絕不繞過付費牆、絕不儲存明文密碼）：
 
 ```powershell
 # 1. 偵測你所屬的大學、目前是否位於校內 IP，以及本機已安裝的 SSL VPN 用戶端
@@ -202,7 +202,7 @@ litagent campus status
 # 2. 安全啟動已安裝的學校 VPN 用戶端（若尚未安裝，自動在瀏覽器開啟學校官方 SSL VPN 下載／登入頁）
 litagent campus connect
 
-# 3. 匯出所有尚未取得全文的付費論文清單 PAYWALLED.md（可選帶入學校 EZproxy 前綴）
+# 3. 匯出所有尚未取得全文的付費論文清單 PAYWALLED.md（附 DOI、ResearchGate、可選 EZproxy、NDDS 申請欄位與英文索取信草稿）
 litagent campus paywalled --lib ./research/demo
 
 # 4. 連上校園 VPN 並透過瀏覽器存進 Zotero 桌面版後，直接將 Zotero 內合法下載的 PDF 接回 litagent 解析

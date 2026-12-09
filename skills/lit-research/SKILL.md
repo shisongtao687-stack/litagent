@@ -131,13 +131,13 @@ When the user asks to cite papers from Zotero into a Word `.docx` paper:
 
 ### 10. Campus Network / SSL VPN & Legal Paywalled Paper Workflow
 Never attempt to bypass publisher paywalls or ask the user for plaintext campus passwords in chat. Instead:
-1. `litagent fetch` automatically tries direct OA URLs, arXiv PDFs, and the official **Unpaywall API** (legal Green/Gold OA repositories).
+1. `litagent fetch` automatically tries direct OA URLs, arXiv PDFs, and official **Unpaywall + Europe PMC (PubMed Central)** legal OA repositories.
 2. Check whether the user is on campus IP or needs to launch their university SSL VPN:
    ```bash
    litagent campus status
    litagent campus connect
    ```
-3. Generate `PAYWALLED.md` for shortlisted papers still lacking a local PDF (optionally with school EZproxy prefix):
+3. Generate `PAYWALLED.md` for shortlisted papers still lacking a local PDF (includes DOI, ResearchGate link, optional school EZproxy prefix, **NDDS interlibrary loan fields**, and **Corresponding Author English full-text request email drafts**):
    ```bash
    litagent campus paywalled --lib ./research/<topic>
    ```
