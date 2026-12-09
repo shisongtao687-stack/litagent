@@ -129,3 +129,22 @@ When the user asks to cite papers from Zotero into a Word `.docx` paper:
      litagent cite render draft.docx --out final.docx --lib ./research/<topic> --style gbt7714
      ```
 
+### 10. Campus Network / SSL VPN & Legal Paywalled Paper Workflow
+Never attempt to bypass publisher paywalls or ask the user for plaintext campus passwords in chat. Instead:
+1. `litagent fetch` automatically tries direct OA URLs, arXiv PDFs, and the official **Unpaywall API** (legal Green/Gold OA repositories).
+2. Check whether the user is on campus IP or needs to launch their university SSL VPN:
+   ```bash
+   litagent campus status
+   litagent campus connect
+   ```
+3. Generate `PAYWALLED.md` for shortlisted papers still lacking a local PDF (optionally with school EZproxy prefix):
+   ```bash
+   litagent campus paywalled --lib ./research/<topic>
+   ```
+4. Once the user legally downloads PDFs via campus VPN (either into a folder or via Zotero Connector into Zotero Desktop), import & parse them seamlessly:
+   ```bash
+   litagent ingest ./downloaded_pdfs --lib ./research/<topic> --parse
+   # or directly import PDFs saved in local Zotero storage:
+   litagent campus ingest-zotero --lib ./research/<topic> --parse
+   ```
+

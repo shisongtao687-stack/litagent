@@ -4,13 +4,13 @@
 
 - **跨領域多源檢索**：同時查詢 **OpenAlex**、**Semantic Scholar**、**arXiv**，自動依 DOI / arXiv ID / 標題去重並排序。
 - **引用滾雪球（Snowballing）**：針對關鍵論文自動往回查 References、往後查 Citations。
-- **付費牆務實解方**：自動下載 Open Access PDF 並驗證 `%PDF-` 標頭；閉源論文支援用 `litagent ingest` 匯入本地 PDF（並自動從 DOI 補齊 metadata）。
+- **付費牆務實解方（校園網路 / SSL VPN + Unpaywall OA）**：自動下載 Open Access PDF 並接續官方 **Unpaywall API** 補查全球大學機構典藏庫（Green OA）並驗證 `%PDF-` 標頭；內建 `litagent campus` 自動偵測校園網路／SSL VPN 狀態、安全喚起學校 VPN 或官方入口、產出 `PAYWALLED.md`（可附學校 EZproxy 連結），並支援從本機資料夾（`litagent ingest`）或 Zotero 桌面版附件（`litagent campus ingest-zotero`）一鍵匯入你合法下載的訂閱 PDF。
 - **防幻覺頁碼錨點解析**：使用 `PyMuPDF` 轉出帶 `## [Page N]` 錨點的乾淨 Markdown、自動抽取圖表標題、分離參考文獻區，並可選輸出圖表頁面 PNG 供多模態模型檢視。
 - **雙模式閱讀**：
   1. **Coding Agent / Subagent 模式（免額外 LLM API Key）**：產出精簡 Reading Packet，讓 Antigravity / Claude Code / Codex / Cursor 直接讀或派並行 Subagent 精讀，再寫回結構化知識庫。
   2. **LLM API 全自動模式（無人值守）**：內建零依賴 REST 客戶端，支援 OpenAI-compatible（OpenAI / OpenRouter / DeepSeek / Ollama）、Gemini、Anthropic，一條指令完成搜尋 → 篩選 → 下載 → 解析 → 精讀 → 綜述。
 - **本地 Markdown / Obsidian 知識庫**：自動維護 `library.db`（SQLite）、單篇筆記 `notes/<id>.md`（含 YAML frontmatter）、總覽對比表 `INDEX.md`、綜述報告 `SYNTHESIS.md` 與 `papers.bib`。
-- **零依賴模組化 HTTP API 後端（`litagent serve`）**：內建 **22 個 REST 端點**（含文獻工作流、Zotero 四維同步／查詢與 Word `.docx` 引文引擎）、跨程序寫入鎖與原子檔案發布（防符號連結／Windows reparse point TOCTOU）、Host/Origin 驗證、非本機 Bearer Token 授權、SSRF 防線與 PyMuPDF 單執行緒隔離，並直接提供免建置內建 Web 工作台。
+- **零依賴模組化 HTTP API 後端（`litagent serve`）**：內建 **24 個 REST 端點**（含文獻工作流、Zotero 四維同步／查詢、Word `.docx` 引文引擎與校園網路／付費清單端點）、跨程序寫入鎖與原子檔案發布（防符號連結／Windows reparse point TOCTOU）、Host/Origin 驗證、非本機 Bearer Token 授權、SSRF 防線與 PyMuPDF 單執行緒隔離，並直接提供免建置內建 Web 工作台。
 - **Zotero 6 / 7 / 10 四維分類整合**：自動將論文依「**領域 (`domain`) → 問題 (`problem`)**」建成兩層資料夾樹，搭配 `domain:`、`problem:`、`tech:`、`method:` 標籤與結構化 HTML 子筆記；支援本機 Zotero 桌面版（自動協商 Connector API v2/v3 與分頁 Local API）、Zotero RDF 匯出及雲端 Web API v3（`Zotero-Write-Token` 冪等寫入與跨程序同步鎖）。
 - **Word (`.docx`) 次方上標參考文獻引擎**：在正文精準插入真正 Word 上標 `[1]`、`[1,2]`、`[1-3]`（OOXML `w:vertAlign="superscript"` + Times New Roman）並於文末自動產生 **GB/T 7714** 或 **IEEE** 參考文獻；完整保留段落粗體／斜體／超連結／表格順序／作者原附錄與既有引文，反覆插入自動依全文出現順序重排編號。
 
@@ -155,6 +155,8 @@ litagent serve --lib ./research/demo --host 0.0.0.0 --port 8765 `
 | Word 引文引擎 | `POST /api/citations/format` | 預覽並格式化 GB/T 7714 或 IEEE 行內上標與文末書目（回報 `missing_keys`） |
 | | `POST /api/citations/render` | 編譯 `.docx` 內 `[[cite:...]]` 為真正上標與文末參考文獻（64 MiB 解壓保護） |
 | | `POST /api/citations/insert` | 於指定錨點文字後插入引文並依全文實際順序自動重排所有編號 |
+| 校園網路與付費清單 | `GET /api/campus/status` | 偵測所屬大學、目前是否為校內 IP 與已安裝 SSL VPN 用戶端（支援 `?offline=true`） |
+| | `POST /api/campus/paywalled` | 原子產出 `PAYWALLED.md` 待人工／校園訂閱下載清單（可附 `https://` EZproxy 前綴） |
 
 ### 部署適用邊界
 
@@ -186,6 +188,26 @@ litagent cite render draft.docx --out final.docx --lib ./research/demo --style g
 ```
 
 > **大型碩博士論文提醒**：若 `.docx` 含大量高解析度圖檔（例如 15 MB 以上），建議直接使用本機 CLI（`litagent cite insert` / `render`）無請求體積限制、秒級完成；若透過 HTTP API 上傳，可在啟動 `litagent serve` 時調高 `max_body_bytes` 上限。
+
+---
+
+## 校園網路／SSL VPN 偵測與合法訂閱論文接軌（`litagent campus`）
+
+`fetch` 會先嘗試合法 OA PDF 與 arXiv，若未命中會自動透過官方 **Unpaywall API** 補查全球大學機構典藏庫（Green OA）。遇到僅限校園訂閱的付費論文時，使用 `litagent campus` 安全銜接你的校園網路與 VPN（絕不繞過付費牆、絕不儲存明文密碼）：
+
+```powershell
+# 1. 偵測你所屬的大學、目前是否位於校內 IP，以及本機已安裝的 SSL VPN 用戶端
+litagent campus status
+
+# 2. 安全啟動已安裝的學校 VPN 用戶端（若尚未安裝，自動在瀏覽器開啟學校官方 SSL VPN 下載／登入頁）
+litagent campus connect
+
+# 3. 匯出所有尚未取得全文的付費論文清單 PAYWALLED.md（可選帶入學校 EZproxy 前綴）
+litagent campus paywalled --lib ./research/demo
+
+# 4. 連上校園 VPN 並透過瀏覽器存進 Zotero 桌面版後，直接將 Zotero 內合法下載的 PDF 接回 litagent 解析
+litagent campus ingest-zotero --lib ./research/demo --parse
+```
 
 ---
 

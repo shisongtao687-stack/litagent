@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pymupdf
 
+from ..access.unpaywall import lookup_unpaywall_pdf_urls
 from ..models import Paper, make_paper_id, normalize_doi
 from ..sources.http_client import request_bytes
 from ..sources.openalex import lookup_openalex_by_doi
@@ -40,6 +41,8 @@ def fetch_paper_pdf(
     force: bool = False,
     timeout: int = 45,
     downloader=None,
+    use_unpaywall: bool = True,
+    unpaywall_lookup=None,
 ) -> FetchResult:
     """Download an Open Access PDF for `paper` and verify it is a valid PDF."""
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -55,38 +58,52 @@ def fetch_paper_pdf(
         )
 
     urls = _candidate_pdf_urls(paper)
-    if not urls:
+    errors: list[str] = []
+
+    def _try_urls(candidates: list[str], reason_label: str) -> FetchResult | None:
+        for url in candidates:
+            try:
+                data, headers = (downloader or request_bytes)(
+                    url,
+                    headers={"Accept": "application/pdf,*/*;q=0.8"},
+                    timeout=timeout,
+                    retries=2,
+                )
+                # Verify PDF magic header (allowing minor leading whitespace)
+                prefix = data[:1024].lstrip()
+                if not prefix.startswith(b"%PDF-"):
+                    ctype = headers.get("content-type", "unknown")
+                    errors.append(f"{url} returned non-PDF ({ctype})")
+                    continue
+                target.write_bytes(data)
+                return FetchResult(
+                    paper_id=paper.paper_id,
+                    ok=True,
+                    pdf_path=str(target),
+                    source_url=url,
+                    reason=reason_label,
+                )
+            except Exception as exc:
+                errors.append(f"{url}: {exc}")
+        return None
+
+    hit = _try_urls(urls, "downloaded")
+    if hit is not None:
+        return hit
+
+    # Legal Green/Gold OA fallback via Unpaywall when direct PDF URLs are absent or paywalled.
+    if use_unpaywall and paper.doi:
+        oa_urls = [u for u in (unpaywall_lookup or lookup_unpaywall_pdf_urls)(paper.doi) if u not in urls]
+        hit = _try_urls(oa_urls, "downloaded_unpaywall")
+        if hit is not None:
+            return hit
+
+    if not urls and not errors:
         return FetchResult(
             paper_id=paper.paper_id,
             ok=False,
-            reason="no_open_access_pdf_url (paywalled or metadata only; use `litagent ingest` with local PDF)",
+            reason="no_open_access_pdf_url (paywalled or metadata only; connect campus VPN and use `litagent ingest`)",
         )
-
-    errors: list[str] = []
-    for url in urls:
-        try:
-            data, headers = (downloader or request_bytes)(
-                url,
-                headers={"Accept": "application/pdf,*/*;q=0.8"},
-                timeout=timeout,
-                retries=2,
-            )
-            # Verify PDF magic header (allowing minor leading whitespace)
-            prefix = data[:1024].lstrip()
-            if not prefix.startswith(b"%PDF-"):
-                ctype = headers.get("content-type", "unknown")
-                errors.append(f"{url} returned non-PDF ({ctype})")
-                continue
-            target.write_bytes(data)
-            return FetchResult(
-                paper_id=paper.paper_id,
-                ok=True,
-                pdf_path=str(target),
-                source_url=url,
-                reason="downloaded",
-            )
-        except Exception as exc:
-            errors.append(f"{url}: {exc}")
 
     return FetchResult(
         paper_id=paper.paper_id,

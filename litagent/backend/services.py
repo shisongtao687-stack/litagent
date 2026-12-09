@@ -8,6 +8,7 @@ from functools import wraps
 from pathlib import Path
 
 from .. import __version__
+from ..access import build_paywalled_markdown, detect_campus_network
 from ..parser import fetch_paper_pdf, parse_pdf_to_markdown
 from ..reader import export_library, save_note_and_markdown, write_reading_packet
 from ..reader.llm_client import has_llm_credentials
@@ -325,3 +326,29 @@ class LitAgentService:
 
     def zotero_query(self, **filters):
         return self.zotero_service.query(**filters)
+
+    def campus_status(self, campus_domain="", vpn_server="", offline=False):
+        return detect_campus_network(
+            campus_domain=campus_domain,
+            vpn_server=vpn_server,
+            probe_public_ip=not offline,
+        )
+
+    def paywalled_report(self, ezproxy_prefix="", vpn_portal="", statuses=None):
+        target_statuses = statuses or ["shortlisted", "candidate", "fetched"]
+        with publication(self.store) as files:
+            candidates = self.store.list_papers(statuses=target_statuses, order_by="score")
+            missing = [p for p in candidates if not (p.local_pdf_path and Path(p.local_pdf_path).is_file())]
+            markdown = build_paywalled_markdown(
+                missing,
+                lib_dir=self.store.root,
+                ezproxy_prefix=ezproxy_prefix,
+                vpn_portal=vpn_portal,
+            )
+            files.text(self.store.root / "PAYWALLED.md", markdown)
+            return {
+                "filename": "PAYWALLED.md",
+                "count": len(missing),
+                "paper_ids": [p.paper_id for p in missing],
+                "markdown": markdown,
+            }

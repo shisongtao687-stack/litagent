@@ -682,13 +682,14 @@ def cmd_cite_insert(args: argparse.Namespace) -> int:
 
     fallback = _resolve_store(args.lib) if args.lib and Path(args.lib).exists() else None
     client = ZoteroClient()
+    resolver = client.resolution_snapshot(fallback)
     keys = [k.strip() for k in args.keys.split(",") if k.strip()]
     try:
         res = insert_citation_after(
             args.docx,
             args.after,
             keys,
-            lambda k: client.resolve_key(k, fallback_store=fallback),
+            resolver,
             output_docx=args.out,
             style=args.style,
             heading=args.heading,
@@ -714,12 +715,13 @@ def cmd_cite_render(args: argparse.Namespace) -> int:
 
     fallback = _resolve_store(args.lib) if args.lib and Path(args.lib).exists() else None
     client = ZoteroClient()
+    resolver = client.resolution_snapshot(fallback)
     out = args.out or args.docx
     try:
         res = render_citations_docx(
             args.docx,
             out,
-            lambda k: client.resolve_key(k, fallback_store=fallback),
+            resolver,
             style=args.style,
             heading=args.heading,
         )
@@ -735,6 +737,96 @@ def cmd_cite_render(args: argparse.Namespace) -> int:
             print(f"WARN: Unresolved citation keys: {', '.join(res.missing_keys)}", file=sys.stderr)
         for ref in res.references:
             print(f"  {ref['formatted']}")
+    return 0
+
+
+def cmd_campus_status(args: argparse.Namespace) -> int:
+    from .access import detect_campus_network
+
+    info = detect_campus_network(
+        campus_domain=args.domain,
+        vpn_server=args.vpn_server,
+        probe_public_ip=not args.offline,
+    )
+    if args.json:
+        _print_json(info)
+    else:
+        print(f"Detected Campus   : {info['detected_campus']}")
+        print(f"Active Wi-Fi SSID : {info['active_ssid'] or 'N/A'}")
+        print(f"On Campus IP      : {'YES' if info['on_campus_ip'] else 'NO'}")
+        if info["public_ip_org"]:
+            print(f"Network Org       : {info['public_ip_org']} ({info['public_ip_hostname'] or 'no rDNS'})")
+        print(f"Installed VPNs    : {', '.join(info['installed_vpn_clients']) or 'None detected'}")
+        print(f"Campus VPN Server : {info['recommended_vpn_server'] or 'N/A'}")
+        print(f"Campus VPN Portal : {info['recommended_vpn_portal'] or 'N/A'}")
+        print(f"Next Step         : {info['next_step']}")
+    return 0
+
+
+def cmd_campus_connect(args: argparse.Namespace) -> int:
+    from .access import launch_vpn
+
+    try:
+        res = launch_vpn(
+            vpn_server=args.vpn_server,
+            portal_url=args.portal_url,
+            campus_domain=args.domain,
+            probe_public_ip=False,
+        )
+    except ValueError as exc:
+        print(f"litagent campus connect: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        _print_json(res)
+    else:
+        print(res["message"])
+    return 0
+
+
+def cmd_campus_paywalled(args: argparse.Namespace) -> int:
+    from .access import detect_campus_network, export_paywalled_report
+
+    store = _resolve_store(args.lib)
+    portal = args.vpn_portal
+    if not portal:
+        detected = detect_campus_network(probe_public_ip=False)
+        portal = detected.get("recommended_vpn_portal", "")
+    statuses = [s.strip() for s in args.status.split(",") if s.strip()] if args.status else None
+    res = export_paywalled_report(
+        store,
+        ezproxy_prefix=args.ezproxy_prefix,
+        vpn_portal=portal,
+        statuses=statuses,
+    )
+    if args.json:
+        _print_json({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        print(f"Exported {res['path']} ({res['count']} paper(s) needing institutional/manual PDF download)")
+    return 0
+
+
+def cmd_campus_ingest_zotero(args: argparse.Namespace) -> int:
+    from .access import ingest_zotero_storage_pdfs
+
+    store = _resolve_store(args.lib)
+    try:
+        res = ingest_zotero_storage_pdfs(
+            store,
+            zotero_dir=args.zotero_dir,
+            match_only=not args.all,
+            parse=args.parse,
+        )
+    except FileNotFoundError as exc:
+        print(f"litagent campus ingest-zotero: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        _print_json(res)
+    else:
+        print(
+            f"Scanned {res['scanned_pdfs']} Zotero PDF(s) in {res['zotero_storage']}: "
+            f"ingested {res['ingested_count']}, skipped_existing {res['skipped_already_have_pdf']}, "
+            f"unmatched {res['skipped_unmatched']}"
+        )
     return 0
 
 
@@ -942,6 +1034,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_cren.add_argument("--style", choices=["gbt7714", "ieee"], default="gbt7714")
     p_cren.add_argument("--heading", default="參考文獻")
     p_cren.set_defaults(func=cmd_cite_render)
+
+    # Campus network / SSL VPN & legal institutional access helpers
+    p_cam = sub.add_parser("campus", help="Detect campus network/SSL VPN, export PAYWALLED.md, and import Zotero PDFs")
+    cam_sub = p_cam.add_subparsers(dest="campus_cmd", required=True)
+
+    p_cstat = cam_sub.add_parser("status", help="Detect university network, campus IP, and installed SSL VPN clients")
+    p_cstat.add_argument("--domain", default="", help="Optional campus domain hint (e.g. mcut.edu.tw)")
+    p_cstat.add_argument("--vpn-server", default="", help="Optional campus SSL VPN host (e.g. vpn.mcut.edu.tw)")
+    p_cstat.add_argument("--offline", action="store_true", help="Skip public IP organization probe")
+    p_cstat.add_argument("--json", action="store_true")
+    p_cstat.set_defaults(func=cmd_campus_status)
+
+    p_cconn = cam_sub.add_parser("connect", help="Launch installed SSL VPN client or open official school VPN portal")
+    p_cconn.add_argument("--domain", default="", help="Optional campus domain hint")
+    p_cconn.add_argument("--vpn-server", default="", help="Optional campus SSL VPN host")
+    p_cconn.add_argument("--portal-url", default="", help="Optional explicit https:// VPN portal URL")
+    p_cconn.add_argument("--json", action="store_true")
+    p_cconn.set_defaults(func=cmd_campus_connect)
+
+    p_cpay = cam_sub.add_parser("paywalled", help="Export PAYWALLED.md checklist for papers missing local PDFs")
+    add_common(p_cpay)
+    p_cpay.add_argument("--ezproxy-prefix", default="", help="Optional school EZproxy prefix (https://...)")
+    p_cpay.add_argument("--vpn-portal", default="", help="Optional school SSL VPN portal URL")
+    p_cpay.add_argument("--status", default="shortlisted,candidate,fetched", help="Comma-separated statuses to check")
+    p_cpay.set_defaults(func=cmd_campus_paywalled)
+
+    p_czot = cam_sub.add_parser("ingest-zotero", help="Import PDFs legally saved in local Zotero storage into library")
+    add_common(p_czot)
+    p_czot.add_argument("--zotero-dir", default=None, help="Optional Zotero storage dir (default: ~/Zotero/storage)")
+    p_czot.add_argument("--all", action="store_true", help="Also ingest Zotero PDFs not yet in library catalog")
+    p_czot.add_argument("--parse", action="store_true", help="Parse imported PDFs immediately")
+    p_czot.set_defaults(func=cmd_campus_ingest_zotero)
 
     return parser
 
