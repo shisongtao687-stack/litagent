@@ -142,6 +142,10 @@ def _escape_bibtex(value: str) -> str:
 class ReadingNote:
     paper_id: str
     tldr: str = ""
+    domain: str = ""
+    problem: str = ""
+    technology: list[str] = field(default_factory=list)
+    method: list[str] = field(default_factory=list)
     research_problem: str = ""
     methodology: str = ""
     datasets_or_setup: str = ""
@@ -153,6 +157,21 @@ class ReadingNote:
     rating: int = 0  # 1-5
     reader_model: str = "agent"
     created_at: str = field(default_factory=utc_now_iso)
+
+    def taxonomy_tags(self) -> list[str]:
+        """Generate structured 4-dimension Zotero tags (`domain:`, `problem:`, `tech:`, `method:`)."""
+        out: list[str] = []
+        if self.domain.strip():
+            out.append(f"domain:{self.domain.strip()}")
+        if self.problem.strip():
+            out.append(f"problem:{self.problem.strip()}")
+        for tech in self.technology:
+            if str(tech).strip():
+                out.append(f"tech:{str(tech).strip()}")
+        for meth in self.method:
+            if str(meth).strip():
+                out.append(f"method:{str(meth).strip()}")
+        return list(dict.fromkeys(out))
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

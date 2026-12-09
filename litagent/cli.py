@@ -609,6 +609,135 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_zotero_status(args: argparse.Namespace) -> int:
+    from .zotero import ZoteroClient
+
+    info = ZoteroClient().status()
+    if args.json:
+        _print_json(info)
+    else:
+        print(f"Zotero Desktop Connector ({info['local_url']}): {'ONLINE' if info['local_connector_reachable'] else 'OFFLINE'}")
+        print(f"Zotero Desktop Local API Read : {'ENABLED' if info['local_api_readable'] else 'DISABLED'}")
+        if info["local_api_hint"]:
+            print(f"  Hint: {info['local_api_hint']}")
+        print(f"Zotero Web API (Cloud)        : {'CONNECTED' if info['web_api_reachable'] else ('CONFIGURED (unreachable)' if info['web_api_configured'] else 'not configured')}")
+    return 0
+
+
+def cmd_zotero_sync(args: argparse.Namespace) -> int:
+    from .zotero import ZoteroClient
+
+    store = _resolve_store(args.lib)
+    statuses = [s.strip() for s in args.status.split(",") if s.strip()] if args.status else None
+    res = ZoteroClient().sync_library(store, statuses=statuses, mode=args.mode, rdf_out=args.rdf_out)
+    if args.json:
+        _print_json(res)
+    else:
+        print(f"Zotero sync ({res.get('channel')}): {res.get('total_selected', 0)} paper(s) processed.")
+        print(f"  RDF Export: {res.get('rdf_path')}")
+        if res.get("created") is not None:
+            print(f"  Created: {res['created']} | Skipped existing: {res.get('skipped_existing', 0)}")
+        if res.get("pushed") is not None:
+            print(f"  Pushed to Zotero Desktop: {res['pushed']}")
+        if res.get("hint"):
+            print(f"  Note: {res['hint']}")
+    return 0
+
+
+def cmd_zotero_query(args: argparse.Namespace) -> int:
+    from .zotero import ZoteroClient
+
+    fallback = _resolve_store(args.lib) if args.lib and Path(args.lib).exists() else None
+    res = ZoteroClient().query(
+        domain=args.domain or "",
+        problem=args.problem or "",
+        technology=args.tech or "",
+        method=args.method or "",
+        q=args.q or "",
+        collection=args.collection or "",
+        limit=args.limit,
+        fallback_store=fallback,
+    )
+    if args.json:
+        _print_json(res)
+    else:
+        print(f"Source: {res['source']} ({res['matched']}/{res['total_in_source']} matched)\n")
+        for item in res["items"]:
+            print(f"[{item['citation_key']}] ({item['year'] or 'n.d.'} | {item['venue'] or 'N/A'}) {item['title']}")
+            dims = [
+                f"Domain: {item['domain']}" if item["domain"] else "",
+                f"Problem: {item['problem']}" if item["problem"] else "",
+                f"Tech: {', '.join(item['technology'])}" if item["technology"] else "",
+                f"Method: {', '.join(item['method'])}" if item["method"] else "",
+            ]
+            dim_line = " | ".join(d for d in dims if d)
+            if dim_line:
+                print(f"  {dim_line}")
+    return 0
+
+
+def cmd_cite_insert(args: argparse.Namespace) -> int:
+    from .docx_cite import insert_citation_after
+    from .zotero import ZoteroClient
+
+    fallback = _resolve_store(args.lib) if args.lib and Path(args.lib).exists() else None
+    client = ZoteroClient()
+    keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+    try:
+        res = insert_citation_after(
+            args.docx,
+            args.after,
+            keys,
+            lambda k: client.resolve_key(k, fallback_store=fallback),
+            output_docx=args.out,
+            style=args.style,
+            heading=args.heading,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"litagent cite insert: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        _print_json(res.__dict__)
+    else:
+        print(f"Updated Word document: {res.output_path} ({res.citation_count} references, style={res.style})")
+        if res.missing_keys:
+            print(f"WARN: Unresolved citation keys: {', '.join(res.missing_keys)}", file=sys.stderr)
+        for ref in res.references:
+            print(f"  {ref['formatted']}")
+    return 0
+
+
+def cmd_cite_render(args: argparse.Namespace) -> int:
+    from .docx_cite import render_citations_docx
+    from .zotero import ZoteroClient
+
+    fallback = _resolve_store(args.lib) if args.lib and Path(args.lib).exists() else None
+    client = ZoteroClient()
+    out = args.out or args.docx
+    try:
+        res = render_citations_docx(
+            args.docx,
+            out,
+            lambda k: client.resolve_key(k, fallback_store=fallback),
+            style=args.style,
+            heading=args.heading,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"litagent cite render: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        _print_json(res.__dict__)
+    else:
+        print(f"Rendered Word document: {res.output_path} ({res.citation_count} references, style={res.style})")
+        if res.missing_keys:
+            print(f"WARN: Unresolved citation keys: {', '.join(res.missing_keys)}", file=sys.stderr)
+        for ref in res.references:
+            print(f"  {ref['formatted']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="litagent",
@@ -765,6 +894,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--render-figures", action="store_true")
     p_run.add_argument("--mode", choices=["auto", "agent", "api"], default="auto")
     p_run.set_defaults(func=cmd_run)
+
+    # Zotero integration commands
+    p_zot = sub.add_parser("zotero", help="Sync categorized papers to Zotero and query Zotero library")
+    zsub = p_zot.add_subparsers(dest="zotero_cmd", required=True)
+
+    p_zstat = zsub.add_parser("status", help="Check Zotero Desktop Local API / Connector and Web API status")
+    p_zstat.add_argument("--json", action="store_true")
+    p_zstat.set_defaults(func=cmd_zotero_status)
+
+    p_zsync = zsub.add_parser("sync", help="Sync 4D-categorized papers (Domain/Problem/Tech/Method) to Zotero")
+    add_common(p_zsync)
+    p_zsync.add_argument("--mode", choices=["auto", "local", "web", "rdf"], default="auto")
+    p_zsync.add_argument("--status", default="read,parsed,fetched,shortlisted", help="Comma-separated paper statuses to sync")
+    p_zsync.add_argument("--rdf-out", default=None, help="Optional path for Zotero RDF export file")
+    p_zsync.set_defaults(func=cmd_zotero_sync)
+
+    p_zq = zsub.add_parser("query", help="Query Zotero library by domain, problem, tech, method, or keyword")
+    add_common(p_zq)
+    p_zq.add_argument("--domain", default="")
+    p_zq.add_argument("--problem", default="")
+    p_zq.add_argument("--tech", default="")
+    p_zq.add_argument("--method", default="")
+    p_zq.add_argument("--collection", default="")
+    p_zq.add_argument("--q", default="")
+    p_zq.add_argument("--limit", type=int, default=20)
+    p_zq.set_defaults(func=cmd_zotero_query)
+
+    # Word (.docx) citation commands
+    p_cite = sub.add_parser("cite", help="Insert superscript [1] citations & end-of-document References into Word (.docx)")
+    csub = p_cite.add_subparsers(dest="cite_cmd", required=True)
+
+    p_cins = csub.add_parser("insert", help="Insert a superscript citation after anchor text and renumber References")
+    add_common(p_cins)
+    p_cins.add_argument("docx", help="Input Word .docx path")
+    p_cins.add_argument("--after", required=True, help="Exact anchor phrase in paragraph to insert citation after")
+    p_cins.add_argument("--keys", required=True, help="Comma-separated citation keys (paper_id, Zotero key, DOI, or arXiv ID)")
+    p_cins.add_argument("--out", default=None, help="Output .docx path (default: update input in place)")
+    p_cins.add_argument("--style", choices=["gbt7714", "ieee"], default="gbt7714")
+    p_cins.add_argument("--heading", default="參考文獻")
+    p_cins.set_defaults(func=cmd_cite_insert)
+
+    p_cren = csub.add_parser("render", help="Render [[cite:key1,key2]] placeholders into superscript [1] + References")
+    add_common(p_cren)
+    p_cren.add_argument("docx", help="Input draft Word .docx path")
+    p_cren.add_argument("--out", default=None, help="Output .docx path (default: update input in place)")
+    p_cren.add_argument("--style", choices=["gbt7714", "ieee"], default="gbt7714")
+    p_cren.add_argument("--heading", default="參考文獻")
+    p_cren.set_defaults(func=cmd_cite_render)
 
     return parser
 

@@ -10,7 +10,9 @@
   1. **Coding Agent / Subagent 模式（免額外 LLM API Key）**：產出精簡 Reading Packet，讓 Antigravity / Claude Code / Codex / Cursor 直接讀或派並行 Subagent 精讀，再寫回結構化知識庫。
   2. **LLM API 全自動模式（無人值守）**：內建零依賴 REST 客戶端，支援 OpenAI-compatible（OpenAI / OpenRouter / DeepSeek / Ollama）、Gemini、Anthropic，一條指令完成搜尋 → 篩選 → 下載 → 解析 → 精讀 → 綜述。
 - **本地 Markdown / Obsidian 知識庫**：自動維護 `library.db`（SQLite）、單篇筆記 `notes/<id>.md`（含 YAML frontmatter）、總覽對比表 `INDEX.md`、綜述報告 `SYNTHESIS.md` 與 `papers.bib`。
-- **零依賴模組化 HTTP API 後端（`litagent serve`）**：內建 15 個 REST 端點、跨程序寫入鎖與原子檔案發布、Host/Origin 驗證、非本機 Bearer Token 授權、SSRF 防線與 PyMuPDF 單執行緒隔離，方便接上任意前端 UI 或外部系統。
+- **零依賴模組化 HTTP API 後端（`litagent serve`）**：內建 **22 個 REST 端點**（含文獻工作流、Zotero 四維同步／查詢與 Word `.docx` 引文引擎）、跨程序寫入鎖與原子檔案發布（防符號連結／Windows reparse point TOCTOU）、Host/Origin 驗證、非本機 Bearer Token 授權、SSRF 防線與 PyMuPDF 單執行緒隔離，並直接提供免建置內建 Web 工作台。
+- **Zotero 6 / 7 / 10 四維分類整合**：自動將論文依「**領域 (`domain`) → 問題 (`problem`)**」建成兩層資料夾樹，搭配 `domain:`、`problem:`、`tech:`、`method:` 標籤與結構化 HTML 子筆記；支援本機 Zotero 桌面版（自動協商 Connector API v2/v3 與分頁 Local API）、Zotero RDF 匯出及雲端 Web API v3（`Zotero-Write-Token` 冪等寫入與跨程序同步鎖）。
+- **Word (`.docx`) 次方上標參考文獻引擎**：在正文精準插入真正 Word 上標 `[1]`、`[1,2]`、`[1-3]`（OOXML `w:vertAlign="superscript"` + Times New Roman）並於文末自動產生 **GB/T 7714** 或 **IEEE** 參考文獻；完整保留段落粗體／斜體／超連結／表格順序／作者原附錄與既有引文，反覆插入自動依全文出現順序重排編號。
 
 ---
 
@@ -146,11 +148,44 @@ litagent serve --lib ./research/demo --host 0.0.0.0 --port 8765 `
 | | `POST /api/papers/{paper_id}/parse` | 單執行緒隔離執行 PyMuPDF 解析（支援 `render_figures`, `packet`） |
 | 匯出與綜述 | `POST /api/export` | 重新產生 `INDEX.md` 與 `papers.bib` |
 | | `GET /api/synthesis`、`PUT /api/synthesis` | 讀取／寫入 `SYNTHESIS.md`（自動正規化 LF 並更新 `INDEX.md`） |
+| Zotero 整合 | `GET /api/zotero/status` | 查詢本機 Zotero 桌面版（Connector / Local API）與雲端 Web API 連線狀態 |
+| | `POST /api/zotero/sync` | 依模式（`auto`/`local`/`web`/`rdf`）與狀態同步，原子發布 `zotero_export.rdf` |
+| | `GET /api/zotero/query` | 依四維分類（`domain`/`problem`/`tech`/`method`）、`collection`、`q` 與 `limit` 查詢 |
+| | `GET /api/zotero/rdf` | 安全讀取資料庫內固定目標 `zotero_export.rdf`（不存在時自動產生） |
+| Word 引文引擎 | `POST /api/citations/format` | 預覽並格式化 GB/T 7714 或 IEEE 行內上標與文末書目（回報 `missing_keys`） |
+| | `POST /api/citations/render` | 編譯 `.docx` 內 `[[cite:...]]` 為真正上標與文末參考文獻（64 MiB 解壓保護） |
+| | `POST /api/citations/insert` | 於指定錨點文字後插入引文並依全文實際順序自動重排所有編號 |
 
 ### 部署適用邊界
 
 - 本後端基於 Python 標準庫 `ThreadingHTTPServer` 與 SQLite，定位為**本機個人研究工具或受信任內網單機服務**；若需對公網提供服務，請前置 Nginx / Caddy 等反向代理提供 HTTPS/TLS 與流量治理。
 - 執行期寫入失敗時會自動回滾資料庫並還原檔案；若還原本身失敗，系統會保留 `.litagent_bak_*` 備份檔並將紀錄寫入 `.litagent_recovery.json`。
+
+---
+
+## Zotero 四維分類整合與 Word (`.docx`) 參考文獻插入
+
+每篇精讀筆記皆包含四維分類欄位：**領域 (`domain`)、解決問題 (`problem`)、關鍵技術 (`technology`)、具體方法 (`method`)**，自動對應 Zotero 的兩層資料夾樹（`Domain → Problem`）、統一前綴標籤（`domain:`、`problem:`、`tech:`、`method:`）與結構化 HTML 子筆記。相容 **Zotero 6 / 7 / 10**（自動偵測 Connector API 版本與原生 `citationKey` 欄位）。
+
+```powershell
+# 1. 檢查本機 Zotero 桌面版（Local API / Connector）與雲端 Web API 連線狀態
+litagent zotero status
+
+# 2. 將四維分類後的論文同步到 Zotero（自動推送執行中的 Zotero 桌面版並匯出含兩層資料夾＋PDF 的 zotero_export.rdf）
+litagent zotero sync --lib ./research/demo --mode auto
+
+# 3. 讓 AI Agent 依四維條件從 Zotero 查詢真實文獻（優先讀取本機 Zotero Local API，離線自動回退本地庫）
+litagent zotero query --domain "AI for Science" --tech "LLM Agents" --lib ./research/demo --json
+
+# 4. 在 Word (.docx) 論文中自動插入正文上標 [1] 並於文末自動編號產生參考文獻（支援 gbt7714 / ieee，重複插入自動重排）
+#    完整保留既有粗體／斜體／超連結／表格順序／作者附錄與原有 EndNote 參考文獻
+litagent cite insert thesis.docx --after "大幅降低實驗成本" --keys schmidgall2025_29ee65 --lib ./research/demo --style gbt7714
+
+# 或在 Word 草稿中寫 [[cite:key1,key2]] 後一鍵編譯成正式上標與文末參考文獻
+litagent cite render draft.docx --out final.docx --lib ./research/demo --style gbt7714
+```
+
+> **大型碩博士論文提醒**：若 `.docx` 含大量高解析度圖檔（例如 15 MB 以上），建議直接使用本機 CLI（`litagent cite insert` / `render`）無請求體積限制、秒級完成；若透過 HTTP API 上傳，可在啟動 `litagent serve` 時調高 `max_body_bytes` 上限。
 
 ---
 
@@ -164,8 +199,13 @@ python -m unittest discover -s tests -v
 
 ## 安裝為全局 Agent Skill
 
-本專案附帶完整的 [`skills/lit-research/SKILL.md`](./skills/lit-research/SKILL.md)。若希望 Antigravity 或其他支援 `~/.agents/skills` 的 Agent 在任何對話中自動呼叫本工作流，只需複製該目錄：
+本專案附帶完整的 [`skills/lit-research/SKILL.md`](./skills/lit-research/SKILL.md)。若希望 Antigravity、Claude Code、Codex 或其他 Agent 在任何對話中自動呼叫本工作流，複製到對應技能目錄即可：
 
 ```powershell
+# Antigravity / 通用 ~/.agents/skills
 Copy-Item -Recurse -Force .\skills\lit-research "$env:USERPROFILE\.agents\skills\lit-research"
+# Claude Code（選用）
+Copy-Item -Recurse -Force .\skills\lit-research "$env:USERPROFILE\.claude\skills\lit-research"
+# Codex（選用）
+Copy-Item -Recurse -Force .\skills\lit-research "$env:USERPROFILE\.codex\skills\lit-research"
 ```

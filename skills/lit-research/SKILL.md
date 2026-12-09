@@ -101,3 +101,31 @@ Finally, refresh the index and BibTeX:
 litagent export --lib ./research/<topic>
 ```
 Present clickable links to `INDEX.md`, `SYNTHESIS.md`, `papers.bib`, and individual `notes/<paper_id>.md` files.
+
+### 8. Four-Dimensional Classification & Zotero Sync
+Always populate the 4 taxonomy fields in every `ReadingNote` JSON (`domain`, `problem`, `technology`, `method`) so papers are cleanly classified by **Domain / Problem / Technology / Method** in Zotero (`Collections: Domain -> Problem`, `Tags: domain:*, problem:*, tech:*, method:*`, plus structured HTML child notes).
+
+Check Zotero connection and sync:
+```bash
+litagent zotero status
+litagent zotero sync --lib ./research/<topic> --mode auto
+```
+- When `ZOTERO_API_KEY` + `ZOTERO_USER_ID` are set, syncs via Zotero Web API v3 (2-level collections + dedup + child notes).
+- Otherwise pushes directly to running Zotero Desktop via Local Connector AND writes `<lib>/zotero_export.rdf` (preserving 2-level collections, 4D tags, HTML notes, and local PDF attachments for 1-click Zotero `File -> Import`).
+
+### 9. Writing Word (`.docx`) Papers with Grounded Zotero Citations (`[1]` Superscript + End References)
+When the user asks to cite papers from Zotero into a Word `.docx` paper:
+1. **Query Zotero first** (never invent citations):
+   ```bash
+   litagent zotero query --domain "<domain>" --tech "<tech>" --method "<method>" --problem "<problem>" --q "<keyword>" --lib ./research/<topic> --json
+   ```
+2. **Insert superscript `[1]` citations and auto-number the end-of-document References** (GB/T 7714 default, or `--style ieee`):
+   - **Direct insertion into an existing `.docx`** (automatically renumbers all existing & new citations in order of appearance):
+     ```bash
+     litagent cite insert thesis.docx --after "<exact end phrase of sentence>" --keys <key1,key2> --lib ./research/<topic> --style gbt7714
+     ```
+   - **Draft placeholder compilation** (write `[[cite:key1,key2]]` in draft `.docx`, then compile cleanly):
+     ```bash
+     litagent cite render draft.docx --out final.docx --lib ./research/<topic> --style gbt7714
+     ```
+

@@ -294,6 +294,10 @@ function renderNote(note) {
     form.classList.remove("hidden");
     toggleBtn.textContent = "檢視筆記";
     $("note-rating").value = note?.rating ?? 4;
+    $("note-domain").value = note?.domain || "";
+    $("note-problem-tag").value = note?.problem || "";
+    $("note-tech").value = (note?.technology || []).join(", ");
+    $("note-method-tags").value = (note?.method || []).join(", ");
     $("note-tags").value = (note?.tags || []).join(", ");
     $("note-reader").value = note?.reader_model || "human-web-ui";
     $("note-tldr").value = note?.tldr || "";
@@ -334,8 +338,19 @@ function renderNote(note) {
     ? `<div class="chip-bar">${note.tags.map((t) => `<span class="badge badge-accent">#${escapeHtml(t)}</span>`).join("")}</div>`
     : "";
 
+  const taxonomyCard =
+    note.domain || note.problem || (note.technology || []).length || (note.method || []).length
+      ? `<div class="card note-section"><h4>四維分類（Zotero 歸檔維度）</h4><ul>
+          <li><strong>領域 (Domain)：</strong>${escapeHtml(note.domain || "—")}</li>
+          <li><strong>解決問題 (Problem)：</strong>${escapeHtml(note.problem || "—")}</li>
+          <li><strong>關鍵技術 (Technology)：</strong>${escapeHtml((note.technology || []).join(", ") || "—")}</li>
+          <li><strong>具體方法 (Method)：</strong>${escapeHtml((note.method || []).join(", ") || "—")}</li>
+        </ul></div>`
+      : "";
+
   view.innerHTML = [
     tagsHtml,
+    taxonomyCard,
     section("TL;DR", note.tldr),
     section("研究問題 (Research Problem)", note.research_problem),
     section("方法論 (Methodology)", note.methodology),
@@ -583,8 +598,13 @@ function bindEvents() {
     if (!state.selectedId) return;
     const lines = (val) => val.split("\n").map((s) => s.trim()).filter(Boolean);
     const tags = $("note-tags").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const csv = (val) => val.split(",").map((s) => s.trim()).filter(Boolean);
     const payload = {
       tldr: $("note-tldr").value.trim(),
+      domain: $("note-domain").value.trim(),
+      problem: $("note-problem-tag").value.trim(),
+      technology: csv($("note-tech").value),
+      method: csv($("note-method-tags").value),
       research_problem: $("note-problem").value.trim(),
       methodology: $("note-method").value.trim(),
       datasets_or_setup: $("note-setup").value.trim(),
@@ -671,6 +691,22 @@ function bindEvents() {
       toast("已重新產生 INDEX.md 與 papers.bib", "ok");
     } catch (err) {
       toast(err.message, "error");
+    }
+  });
+
+  // Zotero Sync
+  $("btn-zotero-sync").addEventListener("click", async () => {
+    const btn = $("btn-zotero-sync");
+    btn.disabled = true;
+    btn.textContent = "同步中…";
+    try {
+      const data = await api("POST", "zotero/sync", { mode: "auto" });
+      toast(`Zotero 同步完成（${data.channel}，處理 ${data.total_selected} 篇）`, "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "同步 Zotero";
     }
   });
 

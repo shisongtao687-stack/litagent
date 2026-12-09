@@ -102,7 +102,7 @@ def parse(obj):
 
 def note(obj, paper_id):
     types = {key: (str,) for key in ReadingNote.__dataclass_fields__}
-    for key in ("key_findings", "limitations", "notable_quotes", "tags"):
+    for key in ("technology", "method", "key_findings", "limitations", "notable_quotes", "tags"):
         types[key] = (list,)
     fields(obj, **{**types, "rating": (int,)})
     if obj.get("paper_id", paper_id) != paper_id or not 0 <= obj.get("rating", 0) <= 5:

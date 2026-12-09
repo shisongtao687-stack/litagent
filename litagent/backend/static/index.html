@@ -22,6 +22,7 @@
 
     <div class="topbar-actions">
       <button id="btn-open-search" class="btn btn-primary" type="button">+ 學術搜尋</button>
+      <button id="btn-zotero-sync" class="btn btn-secondary" type="button">同步 Zotero</button>
       <button id="btn-toggle-synthesis" class="btn btn-secondary" type="button">跨篇綜述</button>
       <button id="btn-export" class="btn btn-secondary" type="button">匯出索引</button>
       <button id="btn-auth" class="btn btn-ghost" type="button" title="設定 API Bearer Token">Token</button>
@@ -175,6 +176,22 @@
                 <label>評分（0–5 星）
                   <input id="note-rating" type="number" min="0" max="5" value="4" />
                 </label>
+                <label>研究領域 (Domain)
+                  <input id="note-domain" type="text" placeholder="如：AI for Science / 電力電子" />
+                </label>
+                <label>解決問題 (Problem)
+                  <input id="note-problem-tag" type="text" placeholder="如：文獻審查可靠性 / 開關損耗" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>關鍵技術 (Technology，逗號分隔)
+                  <input id="note-tech" type="text" placeholder="LLM Agents, PyMuPDF" />
+                </label>
+                <label>具體方法 (Method，逗號分隔)
+                  <input id="note-method-tags" type="text" placeholder="Multi-Agent Pipeline, Grounded Audit" />
+                </label>
+              </div>
+              <div class="form-row">
                 <label>標籤（以逗號分隔）
                   <input id="note-tags" type="text" placeholder="llm-agent, benchmark, safety" />
                 </label>

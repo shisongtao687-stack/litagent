@@ -7,6 +7,10 @@ from ..models import Paper, ReadingNote
 
 NOTE_JSON_SCHEMA_HINT = """{
   "tldr": "1-2 sentence concise summary of the paper's core contribution",
+  "domain": "Primary research domain (e.g. 'AI for Science', 'Power Electronics')",
+  "problem": "Concise name of the core problem solved (used for Zotero sub-collection & problem: tag)",
+  "technology": ["Key technology, model, or hardware platform 1", "Technology 2"],
+  "method": ["Core method, algorithm, or evaluation technique 1", "Method 2"],
   "research_problem": "What specific problem or gap this paper addresses [p.N]",
   "methodology": "Core architecture, algorithm, theoretical setup, or experimental design [p.N]",
   "datasets_or_setup": "Datasets, benchmarks, hardware, baselines, or evaluation setup [p.N]",

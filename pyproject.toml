@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "litagent"
-version = "0.1.0"
-description = "Autonomous literature discovery, PDF parsing, modular HTTP API, and dual-mode (Agent + LLM API) reading toolkit."
+version = "0.2.0"
+description = "Autonomous literature discovery, PDF parsing, Zotero 4D classification, Word (.docx) superscript citations, and modular HTTP API toolkit."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-keywords = ["literature-review", "academic-search", "pdf-parser", "ai-agent", "openalex", "arxiv", "semantic-scholar"]
+keywords = ["literature-review", "academic-search", "pdf-parser", "ai-agent", "openalex", "arxiv", "semantic-scholar", "zotero", "docx", "citations"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -22,6 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "pymupdf>=1.24.0",
+    "python-docx>=1.1.0",
 ]
 
 [project.scripts]

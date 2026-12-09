@@ -37,6 +37,8 @@ def render_note_markdown(paper: Paper, note: ReadingNote) -> str:
     tags = sorted(set([t.strip().replace(" ", "-") for t in note.tags if t.strip()]))
     authors_yaml = ", ".join(_yaml_quote(a) for a in paper.authors[:12])
     tags_yaml = ", ".join(_yaml_quote(t) for t in tags)
+    tech_yaml = ", ".join(_yaml_quote(t) for t in note.technology if str(t).strip())
+    method_yaml = ", ".join(_yaml_quote(m) for m in note.method if str(m).strip())
 
     lines = [
         "---",
@@ -49,6 +51,10 @@ def render_note_markdown(paper: Paper, note: ReadingNote) -> str:
         f"arxiv_id: {_yaml_quote(paper.arxiv_id or '')}",
         f"citations: {paper.citation_count}",
         f"rating: {note.rating}",
+        f"domain: {_yaml_quote(note.domain)}",
+        f"problem: {_yaml_quote(note.problem)}",
+        f"technology: [{tech_yaml}]",
+        f"method: [{method_yaml}]",
         f"reader_model: {_yaml_quote(note.reader_model)}",
         f"tags: [{tags_yaml}]",
         f"updated_at: {_yaml_quote(note.created_at)}",
@@ -61,6 +67,19 @@ def render_note_markdown(paper: Paper, note: ReadingNote) -> str:
         f"**Rating**: {'★' * max(0, min(5, note.rating))}{'☆' * max(0, 5 - max(0, min(5, note.rating)))}",
         "",
     ]
+
+    if note.domain or note.problem or note.technology or note.method:
+        lines.extend(
+            [
+                "## Classification (Domain / Problem / Technology / Method)",
+                "",
+                f"- **Domain**: {note.domain or '—'}",
+                f"- **Problem**: {note.problem or '—'}",
+                f"- **Technology**: {', '.join(note.technology) if note.technology else '—'}",
+                f"- **Method**: {', '.join(note.method) if note.method else '—'}",
+                "",
+            ]
+        )
 
     links: list[str] = []
     if paper.url:

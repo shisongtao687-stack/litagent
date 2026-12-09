@@ -13,6 +13,9 @@ from ..reader import export_library, save_note_and_markdown, write_reading_packe
 from ..reader.llm_client import has_llm_credentials
 from ..sources import search_all, snowball_paper
 from ..storage import LibraryStore
+from ..zotero import ZoteroClient
+from .services_cite import CitationBackendService
+from .services_zotero import ZoteroBackendService
 from .download import download, public_target
 from .publication import contained, publication
 from .errors import BadRequestError, ConflictError, NotFoundError
@@ -130,12 +133,15 @@ def public_paper(paper):
 
 class LitAgentService:
     def __init__(self, store: LibraryStore, *, search_fn=search_all, snowball_fn=snowball_paper,
-                 fetch_fn=fetch_paper_pdf, parse_fn=parse_pdf_to_markdown):
+                 fetch_fn=fetch_paper_pdf, parse_fn=parse_pdf_to_markdown, zotero_client=None):
         self.store = store
         self.search_fn = search_fn
         self.snowball_fn = snowball_fn
         self.fetch_fn = fetch_fn
         self.parse_fn = parse_fn
+        self.zotero_client = zotero_client if zotero_client is not None else ZoteroClient()
+        self.zotero_service = ZoteroBackendService(store, self.zotero_client)
+        self.citation_service = CitationBackendService(store, self.zotero_client)
 
     def health(self):
         return {"status": "ok", "version": __version__}
@@ -310,3 +316,12 @@ class LitAgentService:
             if not path.is_file():
                 raise NotFoundError("Synthesis not found")
             return {"content": path.read_text(encoding="utf-8")}
+
+    def zotero_status(self):
+        return self.zotero_service.status()
+
+    def zotero_sync(self, mode="auto", statuses=None):
+        return self.zotero_service.sync(mode, statuses)
+
+    def zotero_query(self, **filters):
+        return self.zotero_service.query(**filters)

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import ctypes
+import errno
 import json
 import logging
 import os
 import shutil
+import stat
 import threading
 import time
 from contextlib import contextmanager
@@ -15,6 +18,60 @@ from .errors import BadRequestError
 
 if os.name == "nt":
     import msvcrt
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FILETIME),
+            ("ftLastAccessTime", _FILETIME),
+            ("ftLastWriteTime", _FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _CreateFileW.restype = wintypes.HANDLE
+
+    _GetFileInformationByHandle = _kernel32.GetFileInformationByHandle
+    _GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION)]
+    _GetFileInformationByHandle.restype = wintypes.BOOL
+
+    _GetFileType = _kernel32.GetFileType
+    _GetFileType.argtypes = [wintypes.HANDLE]
+    _GetFileType.restype = wintypes.DWORD
+
+    _CloseHandle = _kernel32.CloseHandle
+    _CloseHandle.argtypes = [wintypes.HANDLE]
+    _CloseHandle.restype = wintypes.BOOL
+
+    _GENERIC_READ = 0x80000000
+    _FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+    _OPEN_EXISTING = 3
+    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+    _FILE_TYPE_DISK = 1
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 else:
     import fcntl
 
@@ -30,6 +87,80 @@ def contained(root: Path, path: str | Path) -> Path:
     if not resolved.is_relative_to(root) or resolved == root:
         raise BadRequestError("Invalid library path")
     return resolved
+
+
+def contained_target(root: Path, path: str | Path) -> Path:
+    """Resolve parent containment without following a symlink/reparse point on the leaf."""
+    resolved_root = Path(root).resolve()
+    raw = Path(path)
+    resolved_parent = raw.parent.resolve()
+    if not (resolved_parent == resolved_root or resolved_parent.is_relative_to(resolved_root)):
+        raise BadRequestError("Invalid library path")
+    if not raw.name or raw.name in (".", ".."):
+        raise BadRequestError("Invalid library path")
+    return resolved_parent / raw.name
+
+
+def open_regular_nofollow(path: Path, *, error_message: str = "Invalid library path"):
+    """Open `path` for binary reading without following symlinks or Windows reparse points.
+
+    Returns an open binary file object verified on the same handle/fd, or `None` if the
+    file does not exist. Raises `BadRequestError` for symlinks, junctions, directories,
+    or non-regular files.
+    """
+    if os.name == "nt":
+        handle = _CreateFileW(
+            str(path),
+            _GENERIC_READ,
+            _FILE_SHARE_ALL,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        if handle == _INVALID_HANDLE_VALUE:
+            err = ctypes.get_last_error()
+            if err in (2, 3):  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+                return None
+            raise OSError(0, f"Unable to open file (winerr={err})", str(path), err)
+        info = _BY_HANDLE_FILE_INFORMATION()
+        ok = _GetFileInformationByHandle(handle, ctypes.byref(info))
+        file_type = _GetFileType(handle) if ok else 0
+        if (
+            not ok
+            or (info.dwFileAttributes & (_FILE_ATTRIBUTE_REPARSE_POINT | _FILE_ATTRIBUTE_DIRECTORY))
+            or file_type != _FILE_TYPE_DISK
+        ):
+            _CloseHandle(handle)
+            raise BadRequestError(error_message)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except Exception:
+            _CloseHandle(handle)
+            raise
+        return os.fdopen(fd, "rb")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EISDIR):
+            raise BadRequestError(error_message) from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise BadRequestError(error_message)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def _get_in_process_lock(root: Path) -> threading.RLock:
@@ -113,7 +244,7 @@ class Publication:
         return Path(handle.name)
 
     def publish(self, target: str | Path, *, content: str | None = None, source: str | Path | None = None) -> None:
-        target_path = contained(self.store.root, target)
+        target_path = contained_target(self.store.root, target)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         staged = self._temporary(target_path, prefix=".litagent_stage_")
         self._staged.append(staged)
@@ -123,9 +254,12 @@ class Publication:
             shutil.copyfile(source, staged)
 
         backup: Path | None = None
-        if target_path.exists():
-            backup = self._temporary(target_path, prefix=".litagent_bak_")
-            shutil.copyfile(target_path, backup)
+        existing_fh = open_regular_nofollow(target_path)
+        if existing_fh is not None:
+            with existing_fh:
+                backup = self._temporary(target_path, prefix=".litagent_bak_")
+                with backup.open("wb") as backup_fh:
+                    shutil.copyfileobj(existing_fh, backup_fh)
 
         os.replace(staged, target_path)
         self._ops.append((target_path, backup))
