@@ -81,9 +81,32 @@ class CampusAndOATests(unittest.TestCase):
             "best_oa_location": {"url_for_pdf": "https://repo.edu.example/paper.pdf"},
             "oa_locations": [{"url_for_pdf": "https://arxiv.org/pdf/2501.00001.pdf"}],
         }
-        with patch("litagent.access.unpaywall.get_json", return_value=payload):
+        epmc_payload = {
+            "resultList": {
+                "result": [
+                    {
+                        "pmcid": "PMC9999999",
+                        "isOpenAccess": "Y",
+                        "fullTextUrlList": {
+                            "fullTextUrl": [
+                                {"documentStyle": "pdf", "availabilityCode": "OA", "url": "https://europepmc.org/articles/PMC9999999?pdf=render"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        with patch("litagent.access.unpaywall.get_json", side_effect=[payload, epmc_payload]):
             urls = lookup_unpaywall_pdf_urls("10.1000/test-doi")
-            self.assertEqual(urls, ["https://repo.edu.example/paper.pdf", "https://arxiv.org/pdf/2501.00001.pdf"])
+            self.assertEqual(
+                urls,
+                [
+                    "https://repo.edu.example/paper.pdf",
+                    "https://arxiv.org/pdf/2501.00001.pdf",
+                    "https://europepmc.org/articles/PMC9999999?pdf=render",
+                    "https://europepmc.org/backend/ptpmcrender.fcgi?accid=PMC9999999&blobtype=pdf",
+                ],
+            )
 
         with tempfile.TemporaryDirectory() as td:
             raw_dir = Path(td) / "raw"
@@ -125,6 +148,9 @@ class CampusAndOATests(unittest.TestCase):
             self.assertEqual(report["paper_ids"], ["miss1"])
             self.assertIn("ezproxy.mcut.edu.tw", report["markdown"])
             self.assertIn("https://vpn.mcut.edu.tw", report["markdown"])
+            self.assertIn("NDDS 申請欄位", report["markdown"])
+            self.assertIn("Subject: Full-Text Request for Academic Research:", report["markdown"])
+            self.assertIn("researchgate.net/search/publication", report["markdown"])
             self.assertTrue((store.root / "PAYWALLED.md").is_file())
 
             # Simulate legally downloaded PDF saved inside Zotero Desktop storage/

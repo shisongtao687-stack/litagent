@@ -12,6 +12,28 @@ def _has_local_pdf(paper: Paper) -> bool:
     return bool(paper.local_pdf_path and Path(paper.local_pdf_path).is_file())
 
 
+def build_author_request_email(paper: Paper) -> str:
+    """Generate a polite English full-text request email draft for the corresponding author."""
+    first_author = paper.authors[0] if paper.authors else "Author"
+    year_str = f" ({paper.year})" if paper.year else ""
+    venue_str = f" in {paper.venue}" if paper.venue else ""
+    doi_line = f"DOI: https://doi.org/{paper.doi}\n" if paper.doi else ""
+    return (
+        f"Subject: Full-Text Request for Academic Research: {paper.title}\n\n"
+        f"Dear Dr. {first_author},\n\n"
+        f"I hope this message finds you well. I am currently conducting an academic literature review "
+        f"and am very interested in your paper:\n\n"
+        f'"{paper.title}"{year_str}{venue_str}\n'
+        f"{doi_line}\n"
+        f"Unfortunately, my institution does not currently have full-text access to this article. "
+        f"If permitted by your publisher's policy, would you be willing to share an author accepted "
+        f"manuscript or personal copy for non-commercial academic research?\n\n"
+        f"Thank you very much for your time and contribution to the field.\n\n"
+        f"Best regards,\n"
+        f"[Your Name / Affiliation]"
+    )
+
+
 def build_paywalled_markdown(
     papers: list[Paper],
     *,
@@ -36,7 +58,8 @@ def build_paywalled_markdown(
             "## Next Steps (100% Legal Institutional Access)",
             "1. Connect to your university SSL VPN (or sign in via library EZproxy / institutional login).",
             "2. Download the PDFs below into a local folder (e.g. `./downloaded_pdfs/`), or save them into Zotero Desktop.",
-            f"3. Run `litagent ingest ./downloaded_pdfs --lib \"{lib_dir}\" --parse` (or `litagent campus ingest-zotero --lib \"{lib_dir}\" --parse`).",
+            "3. If your library does not subscribe, use the **NDDS Interlibrary Loan fields** or the **Corresponding Author Email Draft** below.",
+            f"4. Run `litagent ingest ./downloaded_pdfs --lib \"{lib_dir}\" --parse` (or `litagent campus ingest-zotero --lib \"{lib_dir}\" --parse`).",
             "",
         ]
     )
@@ -49,6 +72,7 @@ def build_paywalled_markdown(
     for idx, p in enumerate(papers, start=1):
         doi_url = f"https://doi.org/{p.doi}" if p.doi else ""
         target_url = doi_url or p.url or ""
+        rg_url = "https://www.researchgate.net/search/publication?q=" + urllib.parse.quote(p.title)
         links: list[str] = []
         if doi_url:
             links.append(f"[DOI]({doi_url})")
@@ -58,11 +82,30 @@ def build_paywalled_markdown(
             prefix = ezproxy_prefix.strip()
             proxy_url = prefix + urllib.parse.quote(target_url, safe=":/?&=%#") if prefix.endswith("=") else prefix + target_url
             links.append(f"[EZproxy]({proxy_url})")
+        links.append(f"[ResearchGate]({rg_url})")
         safe_title = p.title.replace("|", "\\|").replace("\n", " ").strip()
         lines.append(
             f"| {idx} | `{p.status}` | {p.relevance_score:.1f} | {p.year or '-'} | `{p.paper_id}` | {safe_title} | {' · '.join(links) or '-'} |"
         )
-    lines.append("")
+
+    lines.extend(["", "## NDDS 館際合作欄位摘要與通訊作者索取信草稿", ""])
+    for idx, p in enumerate(papers, start=1):
+        authors_str = ", ".join(p.authors) if p.authors else "N/A"
+        lines.extend(
+            [
+                f"### {idx}. {p.title} (`{p.paper_id}`)",
+                f"- **NDDS 申請欄位**：篇名=`{p.title}` ｜ 作者=`{authors_str}` ｜ 年份=`{p.year or 'N/A'}` ｜ 刊名=`{p.venue or 'N/A'}` ｜ DOI=`{p.doi or 'N/A'}`",
+                "",
+                "<details>",
+                "<summary>展開英文索取全文信草稿（寄給通訊作者）</summary>",
+                "",
+                "```text",
+                build_author_request_email(p),
+                "```",
+                "</details>",
+                "",
+            ]
+        )
     return "\n".join(lines)
 
 
